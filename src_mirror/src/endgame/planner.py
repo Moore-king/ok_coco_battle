@@ -17,7 +17,7 @@
   两半都能手选「原代码」或这队的轴(有的轴打得了上半)。
   每队带的信物一起挑(wastes_tokens): 难的层先挑, 金色、紫色每个一期 2 次; 带得上对属性的金色信物的队加一点分。
 深塔、海墟排不上的位置也拿剩下的人凑数。凑数和按定位凑一样, 只在开了「没有现成的队时按定位凑」时用。
-用户可以给每个位置挑人(PlanOptions.teams, 三个人): 用这队分最高的那份轴, 没有轴就内置代码打;
+用户可以给每个位置挑人(PlanOptions.teams, 三个人): 用这队自动用的那份轴(轮椅轴优先, 见 _axis_key), 没有轴就内置代码打;
 再给这格指定一份轴(PlanOptions.manual: 这队的某份轴, 或「原代码」NATIVE_PICK = 这队用内置代码)。
 只指定了轴没挑人的(以前存的): 轴定了队; 只指定了「原代码」没挑人的: 不用轴, 用谁照样程序挑
 (只在内置标准队、按定位凑的队里挑)。配队表「建议」那列是不算这些指定、程序自己排的(suggested_picks)。
@@ -154,13 +154,14 @@ class PlanOptions:
     tower_copy: int = COPY_NONE  # 深塔残响、回音之塔复写到第几层
     copy_teams: dict = field(default_factory=dict)  # 复写的层上期是谁打的 {塔: {层号: (类名, …)}}, 没填的不扣
     manual: dict = field(default_factory=dict)  # 用户指定 {slot_id(位置): axis_id(轴) 或 NATIVE_PICK}; 没指定的自动排
-    teams: dict = field(default_factory=dict)  # 用户挑的人 {slot_id(位置): team_value(三个人)}; 轴照 manual 或这队分最高的
+    teams: dict = field(default_factory=dict)  # 用户挑的人 {slot_id(位置): team_value(三个人)}; 轴照 manual 或这队自动用的那份
     matrix_teams: dict = field(default_factory=dict)  # 矩阵每个子模式排几队 {子模式: 队数}; 没有 = 稳态 3 队, 奇点能凑几队凑几队
     matrix_stable: bool = True  # 排不排稳态协议(会复写, 页面上默认不打, 见 settings.OPTIONS_DEFAULT)
     wastes_levels: tuple = WASTES_DEFAULT_LEVELS  # 海墟排哪几层(层号, 无尽湍渊是 WASTES_ENDLESS)
     wastes_tokens: dict = field(default_factory=dict)  # 海墟每格带哪个信物 {slot_id: 全名}; 没有 = 自动挑
     wastes_gold: tuple = ()  # 本期金色信物从左到右 ((游戏里的名字, 属性), …)(打本时读到的); 没有 = 不知道
     wastes_resist: dict = field(default_factory=dict)  # 海墟每格的怪抗什么属性 {slot_id: (属性, …)}(打本时读到的)
+    tower_effects: dict = field(default_factory=dict)  # 深塔每层的深境干扰 {slot_id: tower_run.FloorEffect}(打本时读到的)
 
 
 @dataclass
@@ -174,6 +175,8 @@ class Candidate:
     excluded: str = ''  # 不能用的原因; 空 = 能用
     core_chain: int = 0  # 主C几链(core_chain), 已经算在分里; 矩阵出场顺序按它
     standard: bool = False  # 标准队(_mark_standard 定的, 已经算在分里; 只有配队时一起排的候选才有)
+    # 同一作者同一队同一类(包名也一样)还有版本更新的一份、标题不一样(_prepare 定的): 列在可选里给手选, 自动不挑它
+    superseded: bool = False
 
     @property
     def usable(self):
@@ -393,8 +396,12 @@ def _local_key(candidate):
     return version_key(entry.version), entry.local_folder is not None, entry.is_live, entry.timestamp
 
 
-def _newest_versions(candidates):
-    """同一作者同一支队同一类的轴只留最新版本(工坊同一条轴常有好几个版本; 本地版本更新的话留本地)。"""
+def _newest_versions(candidates, by_title=False):
+    """同一作者同一支队同一类的轴只留最新版本(工坊同一条轴常有好几个版本; 本地版本更新的话留本地)。
+
+    by_title: 说明第一行(标题)不一样的算不同的轴, 各留各的最新版。包名多半就是三个人的类名(导出窗口默认填的),
+    同一作者同一队的几条不同的轴包名一样(楽山的绯洛穗 4R22居 1.0.0 / 启动5居循环4居 1.0.1 / 启动3居循环4居 1.1.1),
+    只看包名会只剩版本号最大的那份。给手选的列表用这个; 自动排还是只看包名(挑的跟以前一样)。"""
     newest, rest = {}, []
     for candidate in candidates:
         entry = candidate.entry
@@ -402,6 +409,8 @@ def _newest_versions(candidates):
             rest.append(candidate)
             continue
         key = (entry.team_key, name_key(entry.name), name_key(entry.author), entry.kind)
+        if by_title:
+            key += (name_key(entry.title),)
         if key not in newest or _local_key(candidate) > _local_key(newest[key]):
             newest[key] = candidate
     return rest + list(newest.values())
@@ -413,12 +422,21 @@ def _rank_key(candidate):
             version_key(entry.version), entry.team_key)
 
 
+def _axis_key(candidate):
+    """同一支队的几份轴挑哪份: 先看类型, 轮椅 > 普通 > 进阶/椰果 > 内置代码 > 按定位凑(KIND_SCORES 的顺序);
+    同类型再比分(说明写了这个本、本地有、作者样本的命座), 再比本地有 → 上传时间 → 版本号(同 _rank_key)。
+    12-15 用户定: 配好了队优先用轮椅轴 —— 最保底最稳, 出分也不低; 进阶/椰果轴要反复重开才打得出好分。
+    以前只比分, 类型差的那几十分会被这个本 +10、本地有 +5、样本命座不够 −5 抵掉(进阶和普通只差 10)。
+    挑哪几支队还是按分(_rank_key), 不看这个。"""
+    return (KIND_SCORES.get(candidate.entry.kind, 0),) + _rank_key(candidate)
+
+
 def best_per_team(candidates):
-    """每支队(同样三个人)只留分最高的一份代码。"""
+    """每支队(同样三个人)只留一份代码: 轮椅轴优先, 同类型分高的(_axis_key)。"""
     best = {}
     for candidate in _newest_versions(candidates):
         key = candidate.team_key
-        if key not in best or _rank_key(candidate) > _rank_key(best[key]):
+        if key not in best or _axis_key(candidate) > _axis_key(best[key]):
             best[key] = candidate
     return list(best.values())
 
@@ -429,11 +447,51 @@ def slot_id(key):
 
 
 def axis_id(entry):
-    """一份轴的身份(记用户指定用): 不带版本号(工坊更新了照样认), 工坊和本地同一份算一个, 漂泊者形态算进去。"""
+    """一份轴的身份(记用户指定用): 不带版本号(工坊更新了照样认), 工坊和本地同一份算一个, 漂泊者形态算进去。
+    自定义代码还带说明第一行(标题): 同一作者同一队包名一样的几条不同的轴要分得开(见 _newest_versions)。
+    12-15 以前存的没有标题这一段, 认的时候按 _legacy_axis_id 认(见 _find_axis)。"""
+    if not entry.runs_custom_code:
+        return _legacy_axis_id(entry)
+    form = entry.rover_form.name if entry.rover_form is not None else ''
+    name = name_key(entry.name) or str(entry.local_folder or '')
+    return '|'.join(('code', entry.team_key, name, name_key(entry.author), entry.kind, name_key(entry.title), form))
+
+
+def _legacy_axis_id(entry):
+    """不带标题的轴 id(12-15 以前存的就是这样): 同一作者同一队同一类同一个包名算一份。"""
     source = 'code' if entry.runs_custom_code else entry.source
     form = entry.rover_form.name if entry.rover_form is not None else ''
     name = name_key(entry.name) or str(entry.local_folder or '')
     return '|'.join((source, entry.team_key, name, name_key(entry.author), entry.kind, form))
+
+
+def _find_axis(candidates, wanted):
+    """存的轴 id → 候选(候选分高的在前; 找不到 None)。先认一模一样的; 以前存的不带标题、或者说明第一行后来改了的,
+    认同一个包名的最新版 —— 跟以前列表里只有最新版时挑到的是同一份。"""
+    for candidate in candidates:
+        if axis_id(candidate.entry) == wanted:
+            return candidate
+    legacy = _without_title(wanted)
+    for candidate in candidates:
+        if not candidate.superseded and candidate.entry.runs_custom_code and _legacy_axis_id(candidate.entry) == legacy:
+            return candidate
+    return None
+
+
+def _without_title(value):
+    """自定义代码的轴 id 去掉标题那段(= _legacy_axis_id 的样子); 本来就不带标题的原样返回。"""
+    parts = str(value or '').split('|')
+    if len(parts) == 7 and parts[0] == 'code':
+        del parts[5]
+    return '|'.join(parts)
+
+
+def current_axis_value(stored, candidate):
+    """界面上这格选中的是下拉里哪一项: 以前存的不带标题的 id 换成排上的那份的 id, 下拉里才勾得上。"""
+    if candidate is not None and candidate.entry.runs_custom_code and stored != axis_id(candidate.entry) \
+            and _without_title(stored) == _legacy_axis_id(candidate.entry):
+        return axis_id(candidate.entry)
+    return stored
 
 
 def rank_candidates(entries, roster, mode, options=None):
@@ -443,8 +501,11 @@ def rank_candidates(entries, roster, mode, options=None):
 
 
 def _prepare(entries, roster, mode, options=None):
-    """(每队最好的一份 分高的在前, 不能用的轴, 所有能用的轴 同一条只留最新版 分高的在前,
-    内置代码的队 每队一份 分高的在前: 给选了「原代码」的位置)。"""
+    """(每队自动用的一份 分高的在前, 不能用的轴, 所有能用的轴 同一队里轮椅轴优先、同类型分高的在前(_axis_key),
+    内置代码的队 每队一份 分高的在前: 给选了「原代码」的位置)。
+
+    「所有能用的轴」给用户手选: 标题一样的只留最新版, 标题不一样的都列; 自动排只认包名(挑的跟以前一样),
+    列表里那些自动排不会挑的标 superseded。"""
     options = options or PlanOptions()
     usable, excluded, seen = [], [], set()
     for entry in entries:
@@ -458,18 +519,22 @@ def _prepare(entries, roster, mode, options=None):
         usable += [candidate for candidate in (evaluate(entry, roster, mode, options)
                                                for entry in generic_entries(roster)) if candidate.usable]
     _mark_standard(usable)
+    pickable = _newest_versions(usable, by_title=True)
     usable = _newest_versions(usable)
+    latest = {id(candidate) for candidate in usable}
+    for candidate in pickable:
+        candidate.superseded = id(candidate) not in latest
     ranked = best_per_team(usable)
     ranked.sort(key=_rank_key, reverse=True)
     natives = best_per_team([candidate for candidate in usable if not candidate.entry.runs_custom_code])
     natives.sort(key=_rank_key, reverse=True)
-    return ranked, excluded, sorted(usable, key=_rank_key, reverse=True), natives
+    return ranked, excluded, sorted(pickable, key=_axis_key, reverse=True), natives
 
 
 # ---------------- 分配 ----------------
 
 MISSING_PICK = '你指定的轴现在用不了(角色库或选项变了), 这一格先按自动排'
-AXIS_GONE = '指定的轴现在用不了(选项或命座变了), 用这队分最高的'
+AXIS_GONE = '指定的轴现在用不了(选项或命座变了), 用这队自动用的那份'
 # 存在 manual 里的「原代码」: 这个位置不用轴, 内置代码打; 没挑人时用谁程序挑(避开别的位置用掉的人和疲劳)
 NATIVE_PICK = 'native'
 OWN_TEAM_NAME = '自己挑的队'
@@ -517,18 +582,19 @@ def own_team_entry(members, rover_form=None):
 
 
 def _team_choice(team, wanted, choices, roster, mode, options):
-    """挑了人的格子: (候选 或 None, 提示)。wanted = 这格存的轴: 空 = 这队分最高的那份; NATIVE_PICK = 内置代码;
-    轴 id = 那份(这队没有这份了就用分最高的, 提示一句)。这队一份能用的都没有时内置代码打(KIND_OWN)。"""
+    """挑了人的格子: (候选 或 None, 提示)。wanted = 这格存的轴: 空 = 这队自动用的那份(轮椅轴优先, 见 _axis_key);
+    NATIVE_PICK = 内置代码; 轴 id = 那份(这队没有这份了就用自动用的那份, 提示一句)。这队一份能用的都没有时内置代码打(KIND_OWN)。"""
     members, form = team
-    same = [candidate for candidate in choices if same_team(candidate.entry, members, form)]  # 分高的在前
+    same = [candidate for candidate in choices if same_team(candidate.entry, members, form)]  # 轮椅轴优先, 同类型分高的在前
     notes = ()
     if _is_native_pick(wanted):
         same = [candidate for candidate in same if not candidate.entry.runs_custom_code]
     elif wanted:
-        picked = next((candidate for candidate in same if axis_id(candidate.entry) == wanted), None)
+        picked = _find_axis(same, wanted)
         if picked is not None:
             return picked, ()
         notes = (AXIS_GONE,)
+    same = [candidate for candidate in same if not candidate.superseded]  # 没指定哪份: 自动用的那份(轮椅轴优先, 最新版)
     if same:
         return same[0], notes
     own = evaluate(own_team_entry(members, form), roster, mode, options)
@@ -540,9 +606,6 @@ def _team_choice(team, wanted, choices, roster, mode, options):
 def _manual_choices(options, choices, roster, mode):
     """这个玩法里用户指定的位置 → ({位置: 候选 / NATIVE_PICK / None(用不了)}, {位置: 提示})。
     挑了人的按 _team_choice; 没挑人、只指定了轴的: 轴定了队(用不了 → None); 只指定了「原代码」的 → NATIVE_PICK。"""
-    by_id = {}
-    for candidate in choices:
-        by_id.setdefault(axis_id(candidate.entry), candidate)
     prefix = f'{mode}|'
     axes = {slot: value for slot, value in (options.manual or {}).items() if value and slot.startswith(prefix)}
     teams = {slot: team for slot, team in ((slot, parse_team_value(value))
@@ -560,7 +623,7 @@ def _manual_choices(options, choices, roster, mode):
         elif _is_native_pick(wanted):
             picks[slot] = NATIVE_PICK
         else:
-            picks[slot] = by_id.get(wanted)
+            picks[slot] = _find_axis(choices, wanted)
             if picks[slot] is None:
                 notes[slot] = (MISSING_PICK,)
     return picks, notes
@@ -661,10 +724,10 @@ class ModePlan:
         self.rows.append(EmptySlot(slot, key, reason))
 
     def entries_in_use(self):
-        """排上了的各份代码(同一份只算一次), 下载/覆盖用。"""
+        """排上了的各份代码(同一份只算一次), 下载/覆盖用。同作者同版本号的不同包(标题不一样)各算一份。"""
         seen, result = set(), []
         for pick in self.picks:
-            identity = (pick.entry.team_key, pick.entry.source, pick.entry.identity())
+            identity = (pick.entry.team_key, pick.entry.source, pick.entry.identity(), name_key(pick.entry.title))
             if identity not in seen:
                 seen.add(identity)
                 result.append(pick.entry)
@@ -692,6 +755,34 @@ def tower_floors(towers=TOWER_ORDER, costs=None):
     return [TowerFloor(tower, floor, cost)
             for tower in towers
             for floor, cost in sorted(costs.get(tower, {}).items())]
+
+
+# 每层的深境干扰(tower_run.FloorEffect): 主C属性抗性降低 / 伤害提升的加分、抗性提升的扣分, 队伍体系对上说明里的
+# 体系加分。抗性 ±10% 差不多顶小半链, 所以只在命座差不多的队之间换(主C 差一链是 CORE_CHAIN_WEIGHT)
+TOWER_FAVOR_BONUS = 100
+TOWER_RESIST_PENALTY = 150
+TOWER_SYSTEM_BONUS = 100
+
+
+def tower_affinity(candidate, floor_key, options):
+    """这支队打这一层的加减分(没读到这层的深境干扰 0)。"""
+    effect = (options.tower_effects or {}).get(slot_id(floor_key))
+    if effect is None:
+        return 0.0
+    element = team_element(candidate.members, candidate.entry.rover_form)
+    value = 0.0
+    if element is not None and element in effect.favored:
+        value += TOWER_FAVOR_BONUS
+    if element is not None and element in effect.disfavored:
+        value -= TOWER_RESIST_PENALTY
+    if effect.systems:
+        from coco_src.endgame.matrix_model import team_systems  # matrix_model 引用了这里, 用到时再引
+        order = candidate.order or candidate.members
+        mine = {system for system, weight in team_systems(order, candidate.entry.rover_form, candidate.entry.char_modes)
+                if weight >= 1.0}
+        if mine & set(effect.systems):
+            value += TOWER_SYSTEM_BONUS
+    return value
 
 
 def _floor_difficulty(floor):
@@ -782,7 +873,10 @@ def plan_tower(entries, roster, options=None, floors=None, fatigue=None, budget=
     for floor in sorted(fight, key=_floor_difficulty, reverse=True):
         if floor in chosen:
             continue
-        for candidate in natives if floor in native_floors else candidates:
+        pool = natives if floor in native_floors else candidates
+        if options.tower_effects:  # 读到了每层的深境干扰: 这层属性、体系对上的先挑(排序稳定, 一样的照原来先后)
+            pool = sorted(pool, key=lambda item: item.score + tower_affinity(item, floor.key, options), reverse=True)
+        for candidate in pool:
             if all(left.get(name, 0) >= floor.cost for name in candidate.members):
                 for name in candidate.members:
                     left[name] -= floor.cost
@@ -797,6 +891,13 @@ def plan_tower(entries, roster, options=None, floors=None, fatigue=None, budget=
                     left[name] -= floor.cost
                 chosen[floor] = fill[0]
 
+    hints = {}  # 手选的、只剩这队能上的: 主C属性正好是这层抗性提升的, 提示一下(和海墟「这半场的怪抗…」一样)
+    for floor, candidate in chosen.items():
+        effect = (options.tower_effects or {}).get(slot_id(floor.key))
+        element = team_element(candidate.members, candidate.entry.rover_form)
+        if effect is not None and element is not None and element in effect.disfavored:
+            hints[floor] = (f'这层{ELEMENT_ZH.get(element, element)}抗性提升',)
+
     plan = ModePlan(MODE_TOWER, candidates=candidates, excluded=excluded, choices=choices)
     for tower in TOWER_ORDER:
         tower_copied = [floor for floor in copied if floor.tower == tower]
@@ -805,7 +906,8 @@ def plan_tower(entries, roster, options=None, floors=None, fatigue=None, budget=
         for floor in (floor for floor in fight if floor.tower == tower):
             if floor in chosen:
                 plan.add_pick(floor.label, floor.key, chosen[floor], cost=floor.cost, manual=floor in picked,
-                              issues=issues.get(floor, ()), native_pick=floor in native_floors)
+                              issues=issues.get(floor, ()), native_pick=floor in native_floors,
+                              hints=hints.get(floor, ()))
             else:
                 kind = '内置代码的队' if floor in native_floors else '队'
                 reason = f'没有三个人都还剩 {floor.cost} 点疲劳的{kind}'

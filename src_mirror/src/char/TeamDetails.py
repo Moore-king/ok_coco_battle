@@ -273,8 +273,9 @@ def compose_description(details, tr=_identity, name=zh_member_name):
     return "\n".join(lines + rest).strip()
 
 
-def card_html(details, tr=_identity, name=zh_member_name, head_uri=None, muted="#8A8A94"):
-    """悬停提示、导入确认、导出预览共用的卡片(Qt 富文本)。head_uri(类名) -> 头像图片地址, 没有就不放图。"""
+def card_html(details, tr=_identity, name=zh_member_name, head_uri=None, muted="#8A8A94", notes_limit=None):
+    """悬停提示、导入确认、导出预览共用的卡片(Qt 富文本)。head_uri(类名) -> 头像图片地址, 没有就不放图。
+    notes_limit: 说明第一行以下最多显示几个字, 超出的用「…」截掉(自动打本的悬停用, 免得一大片); None 全显示。"""
     members = details["members"]
     esc = html.escape
     cells = []
@@ -296,6 +297,10 @@ def card_html(details, tr=_identity, name=zh_member_name, head_uri=None, muted="
     rest = [line for line in rest[first + 1:]]
     while rest and not rest[0].strip():
         rest.pop(0)
+    if rest and notes_limit:
+        text = "\n".join(rest)
+        if len(text) > notes_limit:
+            rest = (text[:notes_limit].rstrip() + "…").split("\n")
     parts = [
         f"<p style='margin:0;'><b>{esc(summary_line(details))}</b></p>",
         f"<p style='margin:4px 0 0 0;color:{muted};'>{esc(tr('Scene: {value}').format(value=scenes))}"

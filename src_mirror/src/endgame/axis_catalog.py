@@ -149,6 +149,7 @@ class AxisEntry:
     is_live: bool = False  # local_folder 是不是正在生效的队伍目录
     variant_id: str | None = None
     note: str = ''
+    details: dict | None = None  # 新版导出窗口填的配置(悬停卡片用, 见 TeamDetails); 旧包 None
 
     @property
     def team_key(self):
@@ -156,16 +157,8 @@ class AxisEntry:
 
     @property
     def title(self):
-        """说明第一行; 第一行只是「【使用说明】」这种抬头、下面直接是 1. 2. 条目时说明里没标题,
-        拿包名里英文队名后面那段(「Phoebe_Rover_Zani - 4终夜3终夜循环」→「4终夜3终夜循环」)。"""
-        lines = [line.strip() for line in self.description.splitlines() if line.strip()]
-        while lines and _HEADER_LINE.match(lines[0]):
-            lines.pop(0)
-        if lines and not _LIST_LINE.match(lines[0]):
-            return lines[0]
-        if self.description.strip():
-            return _NAME_TEAM_PREFIX.sub('', self.name).strip() or '(说明没写标题)'
-        return self.name or self.team_key
+        """说明第一行(见 description_title); 说明和包名都是空的拿队伍名。"""
+        return description_title(self.description, self.name) or self.team_key
 
     @property
     def kind_label(self):
@@ -189,6 +182,20 @@ class AxisEntry:
 
 def name_key(text):
     return re.sub(r'[\W_]+', '', str(text or '')).casefold()
+
+
+def description_title(description, name=''):
+    """说明第一行; 第一行只是「【使用说明】」这种抬头、下面直接是 1. 2. 条目时说明里没标题,
+    拿包名里英文队名后面那段(「Phoebe_Rover_Zani - 4终夜3终夜循环」→「4终夜3终夜循环」); 说明是空的返回包名。"""
+    description, name = str(description or ''), str(name or '')
+    lines = [line.strip() for line in description.splitlines() if line.strip()]
+    while lines and _HEADER_LINE.match(lines[0]):
+        lines.pop(0)
+    if lines and not _LIST_LINE.match(lines[0]):
+        return lines[0]
+    if description.strip():
+        return _NAME_TEAM_PREFIX.sub('', name).strip() or '(说明没写标题)'
+    return name
 
 
 def version_key(version):
@@ -516,6 +523,7 @@ def _entry_from_text(members, source, name, author, version, description, detail
         char_modes=parse_char_modes(name, description, members),
         chain_reqs=hard,
         chain_samples=soft,
+        details=details,
         **extra,
     )
 
@@ -637,21 +645,38 @@ def is_standard_lineup(members, rover_form=None):
 
 
 def merge_local_into_workshop(workshop, local):
-    """同一份代码(队伍+名字+作者+版本)工坊和本地都有: 合成一条工坊条目, 记下本地在哪(生效的优先)。"""
-    by_identity = {}
+    """同一份代码(队伍+名字+作者+版本)工坊和本地都有: 合成一条工坊条目, 记下本地在哪(生效的优先)。
+
+    同作者同版本号的不同包(进入光明的绯洛穗 2链洛 / 0链洛 都叫 Hiyuki_Lucilla_Suisui 1.0.0)先按说明第一行(标题)
+    各对各的本地目录; 标题对不上的(本地 team.json 的说明多半比工坊那份长)再按包名版本对, 只对还没被认走的。"""
+    def best(entries):
+        return next((entry for entry in entries if entry.is_live), entries[0])  # 生效的优先
+
+    groups = {}  # (身份, 标题) → 本地几份(生效的和变体里同一份)
     for entry in local:
-        key = entry.identity()
-        if key not in by_identity or (entry.is_live and not by_identity[key].is_live):
-            by_identity[key] = entry
-    merged, used = [], set()
-    for entry in workshop:
-        found = by_identity.get(entry.identity())
-        if found is not None:
-            entry = replace(entry, local_folder=found.local_folder, is_live=found.is_live,
-                            variant_id=found.variant_id)
-            used.add(entry.identity())
+        groups.setdefault((entry.identity(), name_key(entry.title)), []).append(entry)
+    found, claimed = {}, set()
+    for index, entry in enumerate(workshop):  # 先按标题对
+        key = (entry.identity(), name_key(entry.title))
+        if key in groups:
+            found[index] = best(groups[key])
+            claimed.add(key)
+    for index, entry in enumerate(workshop):  # 标题对不上的按包名版本对(同一身份没被认走的本地几份全算它的)
+        if index in found:
+            continue
+        rest = [key for key in groups if key[0] == entry.identity() and key not in claimed]
+        if rest:
+            found[index] = best([local_entry for key in rest for local_entry in groups[key]])
+            claimed.update(rest)
+    merged = []
+    for index, entry in enumerate(workshop):
+        if index in found:
+            local_entry = found[index]
+            # 配置以工坊那份为准; 工坊索引里没有(旧索引)、本地 team.json 有的, 悬停卡片用本地的
+            entry = replace(entry, local_folder=local_entry.local_folder, is_live=local_entry.is_live,
+                            variant_id=local_entry.variant_id, details=entry.details or local_entry.details)
         merged.append(entry)
-    rest = [entry for entry in local if entry.identity() not in used]
+    rest = [entry for entry in local if (entry.identity(), name_key(entry.title)) not in claimed]
     return merged + rest
 
 
@@ -695,4 +720,43 @@ def refresh_workshop_codes(path=WORKSHOP_CACHE):
     codes = fetch_all_workshop_teams()
     save_workshop_codes(codes, path)
     return len(codes)
+
+
+def workshop_cache_stamp(path=WORKSHOP_CACHE):
+    """工坊索引缓存的修改时间(纳秒), 还没拉过是 None。角色代码页打开工坊也会更新缓存, 自动打本回到页面时比这个决定要不要重读目录。"""
+    try:
+        return Path(path).stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def workshop_details(team, name, author, version, codes=None, description=None):
+    """工坊索引(默认读缓存)里同一份代码(队伍 + 包名 + 作者 + 版本, 跟合并本地和工坊时一样比)的配置; 找不到或那份没配置 None。
+    给了说明(本地 team.json 的): 同作者同版本号有好几个包时先挑说明第一行一样的(进入光明的绯洛穗 2链洛 / 0链洛)。"""
+    version = str(version or '').strip()
+    if not version:
+        return None
+    try:
+        key = (get_team_key(normalize_team(team)), name_key(name), name_key(author), version)
+    except ValueError:
+        return None
+    codes = load_cached_workshop_codes() if codes is None else codes
+    found = [entry for entry in workshop_entries(codes, overrides={})
+             if entry.details is not None and entry.identity() == key]
+    if description is not None:
+        title = name_key(description_title(description, name))
+        found.sort(key=lambda entry: name_key(entry.title) != title)  # 标题一样的排前面, 其余照原来的顺序
+    return found[0].details if found else None
+
+
+def manifest_details(team, manifest, codes=None):
+    """本地 team.json 的配置; 没存的(新版导出窗口出来之前导入、导出的)借工坊里同一份代码的。都没有 None。"""
+    from coco_src.char.TeamDetails import read_details
+    if not isinstance(manifest, dict):
+        return None
+    details = read_details(manifest, list(normalize_team(team)))
+    if details is not None:
+        return details
+    return workshop_details(team, manifest.get('name'), manifest.get('author'), manifest.get('version'), codes,
+                            description=manifest.get('description') or '')
 

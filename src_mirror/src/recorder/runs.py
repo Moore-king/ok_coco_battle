@@ -4,6 +4,7 @@ import json
 import os
 import statistics
 
+from .gamelog import game_text, load_game_log
 from .recorder import list_run_files
 from .screenrec import TOOL_NAMES, format_clock, load_video_info
 
@@ -244,6 +245,30 @@ class RunData:
         self.reads = self._read_rows()
         self.logs = [e for e in self.events if e.get('e') == 'log']
         self.marks = [e for e in self.events if e.get('e') == 'mark']
+        self.game = None
+        if parsed is None:
+            self.load_game()
+
+    def load_game(self):
+        """读旁边的游戏日志事件(<局>.game.json, 收尾十几秒后才写出来), 认出游戏里的角色是第几号位。读到了返回真。"""
+        game = load_game_log(self.path) if self.path else None
+        if game is not None:
+            presses = [(e['t'], int(e['k']) - 1) for e in self.events
+                       if e.get('e') == 'in' and e.get('a') in ('key', 'kd') and str(e.get('k')) in ('1', '2', '3', '4')]
+            game.assign(presses, self._certain_slot, self.names)
+        self.game = game
+        return game is not None
+
+    def _certain_slot(self, t):
+        span = self.span_at(t)
+        return span.value if span is not None and span.certain and span.value >= 0 else None
+
+    def game_name(self, eid):
+        return self.game.name(eid, self.char_name) if self.game is not None else str(eid)
+
+    def game_slot(self, event):
+        """游戏事件是哪个号位的人(怪、没认出来的是 None)。"""
+        return self.game.slot_of(event.get('w')) if self.game is not None else None
 
     @property
     def reason(self):
@@ -591,6 +616,8 @@ def describe(run, event):
         return '日志', f"[{LOG_LEVELS.get(event.get('l'), event.get('l'))}] {event.get('m', '')}"
     if kind == 'mark':
         return '打点', f"{event.get('name')} = {_num(event.get('v'))}"
+    if kind == 'g':
+        return '游戏', game_text(event, run.game_name)
     return kind or '?', json.dumps(event, ensure_ascii=False)
 
 
@@ -687,6 +714,8 @@ def detail_lines(run):
     video = video_line(run)
     if video:
         lines.append(video)
+    if run.game is not None:
+        lines.append(run.game.summary())
     feedback = run.feedback
     if feedback is not None:
         # 插件版(装在上游 OKWW 里)打的包只有 ok_ww 字段

@@ -13,7 +13,10 @@
 
 每层用配队里那份轴: 打之前把这一层的队伍代码覆盖挂到任务上(工坊才有的先下到存档), 打完撤掉,
 configs/custom_teams 一个文件都不动。不从任务页启动, 从「自动打本」页的「开始自动深塔」启动。
+两种打法(「自动打本」页每个本各选各的, settings.mode_style): 按配队表 = 照配队表(手选的照用), 原来的排法;
+全自动分析 = 不看手选的, 开打前先读每层的深境干扰(scan_floor_effects, 这期读过就用存的), 配队按属性、体系给每层挑队。
 """
+import datetime
 import os
 import re
 import time
@@ -34,13 +37,14 @@ from coco_src.endgame.formation import (
     unknown_cards,
 )
 from coco_src.endgame.last_runs import save_last_run
-from coco_src.endgame.planner import TOWER_LABELS, TOWER_LEFT, TOWER_MIDDLE, TOWER_RIGHT, plan_tower
+from coco_src.endgame.planner import TOWER_LABELS, TOWER_LEFT, TOWER_MIDDLE, TOWER_ORDER, TOWER_RIGHT, plan_tower
 from coco_src.endgame.roster import load_roster
-from coco_src.endgame.settings import load_settings, plan_options
+from coco_src.endgame.settings import is_auto, load_settings, mode_style, plan_options, style_label
 from coco_src.endgame.team_code import build_overrides, ensure_local_copy, note_program_f_press, use_team_code
 from coco_src.endgame.tower_run import (
     PAGE_FLOORS, PAGE_FORMATION, PAGE_OTHER_ZONE, PAGE_PERIODIC, PAGE_SELECT, PAGE_UNKNOWN, PAGE_WORLD,
-    RESULT_FAILED, RESULT_SUCCESS, Page, floor_jobs, parse_title, read_result, towers_in,
+    RESULT_FAILED, RESULT_SUCCESS, Page, effect_slot, floor_jobs, load_effects, parse_floor_effect, parse_reset,
+    parse_title, read_result, save_effects, towers_in,
 )
 from coco_src.task.BaseCombatTask import BaseCombatTask, CharDeadException, NotInCombatException, TeamChangedException
 from coco_src.task.WWOneTimeTask import WWOneTimeTask
@@ -61,6 +65,9 @@ TOWER_CLICK_Y = 0.5  # 点塔身(名字正下方)
 TOWER_COUNT_BOX = (0.20, 0.57, 0.95, 0.65)  # 塔身旁的「12/12」
 FLOOR_CLICK_X = 0.13
 FLOOR_ROW_YS = {1: 0.213, 2: 0.356, 3: 0.497, 4: 0.639}
+EFFECT_BOX = (0.40, 0.13, 0.93, 0.62)  # 层列表右边「深境干扰」(到「挑战目标」为止有用; 12-14 实机)
+RESET_BOX = (0.0, 0.08, 0.16, 0.17)  # 选塔页左上「距周期重置 21天0小时」
+EFFECT_REFRESH_FALLBACK = datetime.timedelta(days=3)  # 没读出离重置多久: 存 3 天, 过了再读
 MARK_XS = (0.1008, 0.1313, 0.1617)  # 层列表每行三个印记
 MARK_HALF = (0.0117, 0.0194)  # 量印记的小块(半宽, 半高)
 MARK_LIT = 0.09  # 小块里亮像素(>200)占比: 实测点亮的 0.18
@@ -167,6 +174,14 @@ class TowerTask(WWOneTimeTask, BaseCombatTask):
         self.planned = 0  # 这次排了几层(首页记「上次 x/y 层」)
         self.info_set('自动深塔', '准备配队')
         try:
+            settings = load_settings()
+            self.log_info(f'自动深塔: {style_label(mode_style(settings, MODE_TOWER))}')
+            if is_auto(settings, MODE_TOWER):  # 全自动分析: 先读每层的深境干扰, 配队按它给每层挑队
+                try:
+                    self.scan_floor_effects()
+                except Exception as e:  # noqa: BLE001 读不到干扰照原来的排
+                    logger.warning(f'tower: scan floor effects failed: {e}')
+                    self.log_info(f'没读到每层的深境干扰({e}), 照原来的排')
             jobs = self.prepare_jobs()
             if not jobs:
                 self.log_info('没有要打的层', notify=True)
@@ -194,10 +209,42 @@ class TowerTask(WWOneTimeTask, BaseCombatTask):
             jobs = [job for job in jobs if (job.tower, job.floor) in only]
         for note in notes:
             self.log_info(note)
+        effects = load_effects() if is_auto(settings, MODE_TOWER) else {}
         for job in jobs:
             issues = '; '.join(job.pick.issues)
-            self.log_info(f'{job.label}: {job.team_label} · {job.pick.entry.title}' + (f'(注意: {issues})' if issues else ''))
+            effect = effects.get(effect_slot(job.tower, job.floor))
+            resist = [hint for hint in job.pick.hints if '抗性提升' in hint]
+            self.log_info(f'{job.label}: {job.team_label} · {job.pick.entry.title}'
+                          + (f' [{effect.describe()}]' if effect is not None else '')
+                          + (f'({resist[0]})' if resist else '')
+                          + (f'(注意: {issues})' if issues else ''))
         return jobs
+
+    def scan_floor_effects(self):
+        """三座塔 12 层的深境干扰(哪些属性抗性降低、提升, 偏向什么体系): 这期读过就用存的; 没读过就进选塔页,
+        一座座塔点每一层看右边(只是选中那层看说明, 不点挑战开始), 存到周期重置。配队按它给每层挑属性对的队。"""
+        effects = load_effects()
+        if all(effect_slot(tower, floor) in effects for tower in TOWER_ORDER for floor in FLOOR_ROW_YS):
+            return effects
+        self.info_set('自动深塔', '读每层的深境干扰')
+        self.go_to_tower_select()
+        refresh = parse_reset(_join(self.ocr(*RESET_BOX, name='tower_reset')))
+        found = {}
+        for tower in TOWER_ORDER:
+            if not self.enter_tower(tower):
+                continue
+            for floor, y in FLOOR_ROW_YS.items():
+                self.click_relative(FLOOR_CLICK_X, y, after_sleep=1.0)
+                self.next_frame()
+                text = _join(self.ocr(*EFFECT_BOX, name='tower_effect'))
+                found[effect_slot(tower, floor)] = parse_floor_effect(text)
+                logger.info(f'tower effect {tower} {floor}: {found[effect_slot(tower, floor)]} text={text!r}')
+            self.log_info(f'{TOWER_LABELS[tower]}: ' + '; '.join(
+                f'{floor} 层 {found[effect_slot(tower, floor)].describe()}' for floor in FLOOR_ROW_YS))
+            self.back_to_select()
+        if found:
+            save_effects(found, refresh or EFFECT_REFRESH_FALLBACK)
+        return found
 
     def only_floors(self):
         """「只打这些层」: 「深境3, 残响4」-> {(塔, 层)}; 空 = 不限。"""
@@ -830,7 +877,7 @@ class TowerTask(WWOneTimeTask, BaseCombatTask):
         loaded = tuple(char.__class__.__name__ for char in self.chars if char is not None)
         self.log_info(f'{job.label} 开打: ' + ', '.join(loaded))
         self.send_key('f')
-        note_program_f_press(self)
+        note_program_f_press(self)  # 等够「F 之后等待(秒)」再开打(跟手动一样), 持宏队伍从启动轴第一格开始
         self.force_abyss_combat()
         self.combat_loop()
         return self.wait_result()

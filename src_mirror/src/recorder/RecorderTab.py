@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QAbstractItemView, QApplication, QFrame, QHBoxLayo
 from .diagnostics import analyze_run, compare_runs, format_diagnostics
 from .feedback import (FEEDBACK_DIR, FRAMES_KEEP, FRAMES_NONE, FRAMES_STANDARD, FeedbackPlan, build_feedback,
                        import_feedback)
+from .gamelog import capture as capture_game_log, game_log_path, game_text, is_minor
 from .media import EXPORT_DIR, LOW_WIDTH, MediaIndex, clear_exports, export_usage
 from .recorder import HOLDER_ATTR, default_out_dir
 from .runs import (HUD_HIDDEN, LOG_LEVELS, READ_KINDS, RunData, Span, char_label, describe, detail_lines, headline,
@@ -59,6 +60,10 @@ SLOT_COLORS = ['#4C8DF6', '#F28C38', '#3DB37A', '#B05CD6']
 HIDDEN_COLOR = '#8A8A8A'
 KEY_COLORS = {'E': '#20A4A4', 'R': '#E04848', 'Q': '#8E5BD8', 'F': '#D4A017', 'T': '#6B8E23'}
 LEVEL_COLORS = {30: '#E69A28', 40: '#E04848', 50: '#E04848'}
+# 「游戏」泳道: 怪和没认出号位的人用灰, 没放出来的招用红
+GAME_COLOR = '#7A8088'
+REJECT_COLOR = '#E04848'
+GAME_LANE_KINDS = ('skill', 'rej', 'con', 'swap', 'mon', 'dead', 'brk')
 # 分圈对比里比这一列中位数慢这么多秒就标出来
 LAP_SLOW = 1.0
 SLOW_COLOR = '#E8871E'
@@ -98,6 +103,14 @@ class Lane:
         self.h = h
         self.items = items or []
         self.starts = []
+
+
+def _game_shown(event):
+    """「游戏」泳道和此刻里列的: 大招演出、出招(后台被动不算)、没放出来、协奏满、换人、怪的状态。"""
+    kind = event.get('k')
+    if kind == 'stop':
+        return event.get('x') == 'u'
+    return kind in GAME_LANE_KINDS and not is_minor(event)
 
 
 def _start(item):
@@ -171,11 +184,14 @@ class TimelineCanvas(QWidget):
         mouse = [m for m in run.input_groups if m.event.get('a') in ('click', 'md', 'mu', 'wheel')]
         key_holds = [h for h in run.holds if h.event.get('a') not in ('md', 'mu')]
         mouse_holds = [h for h in run.holds if h.event.get('a') in ('md', 'mu')]
+        # 游戏自己的日志(打完十几秒后对上): 紧挨着按键, 上下一比就看出按下去多久出的招、哪一下没出
+        game = [Lane('game', '游戏', 34, [e for e in run.game.events if _game_shown(e)])] if run.game is not None else []
         if not self.full:
             alerts = run.marks + [e for e in run.logs if (e.get('l') or 0) >= 30]
             lanes = [
                 Lane('field', '在场', 22, run.field),
                 Lane('keys', '按键', 30, key_holds + mouse_holds + keys + mouse),
+                *game,
                 Lane('alerts', '提醒', 16, alerts),
             ]
         else:
@@ -183,6 +199,7 @@ class TimelineCanvas(QWidget):
                 Lane('field', '在场', 22, run.field),
                 Lane('perform', '出招(perform)', 16, run.perform),
                 Lane('keys', '按键', 28, key_holds + keys),
+                *game,
                 Lane('mouse', '鼠标', 22, mouse_holds + mouse),
             ]
             if run.marks:
@@ -296,8 +313,8 @@ class TimelineCanvas(QWidget):
 
     def _visible(self, lane, t_lo, t_hi):
         starts = lane.starts
-        if lane.kind in ('keys', 'mouse', 'alerts'):
-            # 按住的段可能很长, 和点按混在一起, 数量也不多, 直接全扫
+        if lane.kind in ('keys', 'mouse', 'alerts', 'game'):
+            # 按住的段、演出可能很长, 和点按混在一起, 数量也不多, 直接全扫
             for item in lane.items:
                 if _start(item) <= t_hi and _end(item) >= t_lo:
                     yield item
@@ -393,20 +410,25 @@ class TimelineCanvas(QWidget):
             painter.fillRect(self._span_rect(lane, item.t, item.t1), band)
         painter.setPen(QPen(color, 2))
         painter.drawLine(QPointF(x, lane.y + 1), QPointF(x, lane.y + lane.h - 1))
-        if self.pps >= 25 and (item.label != 'A' or item.count > 1):
+        if item.label != 'A' or item.count > 1:
             # 切人只写名字前几个字母, 免得压住紧跟着的 E/R; 全名在悬停提示里
             text = '切' + item.label[1:5] if item.label.startswith('切') else item.label
             if item.count > 1:
                 text += f'×{item.count}'
-            # 挨得近的标签放上一行, 两行都占了就不写(悬停还看得到)
-            rows = self._label_rows.setdefault(lane.kind, [float('-inf'), float('-inf')])
-            baselines = [lane.y + lane.h - 6] + ([lane.y + 12] if lane.h >= 26 else [])
-            for row, baseline in enumerate(baselines):
-                if x + 3 >= rows[row]:
-                    painter.setPen(colors['text'])
-                    painter.drawText(QPointF(x + 3, baseline), text)
-                    rows[row] = x + 3 + metrics.horizontalAdvance(text) + 4
-                    break
+            self._lane_label(painter, colors, metrics, lane, x, text)
+
+    def _lane_label(self, painter, colors, metrics, lane, x, text, color=None):
+        """竖线旁边写字: 挨得近的放上一行, 两行都占了就不写(悬停还看得到); 缩得太小不写。"""
+        if self.pps < 25:
+            return
+        rows = self._label_rows.setdefault(lane.kind, [float('-inf'), float('-inf')])
+        baselines = [lane.y + lane.h - 6] + ([lane.y + 12] if lane.h >= 26 else [])
+        for row, baseline in enumerate(baselines):
+            if x + 3 >= rows[row]:
+                painter.setPen(color or colors['text'])
+                painter.drawText(QPointF(x + 3, baseline), text)
+                rows[row] = x + 3 + metrics.horizontalAdvance(text) + 4
+                return
 
     def _draw_marks(self, painter, colors, metrics, lane, event):
         x = self.x_at(event['t'])
@@ -442,6 +464,51 @@ class TimelineCanvas(QWidget):
             self._draw_marks(painter, colors, metrics, lane, event)
         else:
             self._draw_logs(painter, colors, metrics, lane, event)
+
+    def _game_color(self, event):
+        slot = self.run.game_slot(event)
+        return QColor(SLOT_COLORS[slot % len(SLOT_COLORS)] if slot is not None and slot >= 0 else GAME_COLOR)
+
+    def _draw_game(self, painter, colors, metrics, lane, event):
+        kind = event['k']
+        x = self.x_at(event['t'])
+        color = self._game_color(event)
+        if kind == 'stop':
+            # 大招演出(时停): 这段里按的键游戏要么丢掉、要么等演出完才出
+            rect = self._span_rect(lane, event['t'], event.get('t2', event['t']))
+            band = QColor(color)
+            band.setAlpha(45)
+            painter.fillRect(rect, band)
+            painter.fillRect(QRectF(rect.left(), rect.top(), rect.width(), 2), color)
+            return
+        name = str(event.get('n') or '')
+        if kind == 'skill':
+            # 按键、预输入出的画满格, 连段和触发(变奏、延奏)画半格
+            by_key = event.get('how') in ('in', 'cache')
+            painter.setPen(QPen(color, 2 if by_key else 1))
+            painter.drawLine(QPointF(x, lane.y + (3 if by_key else lane.h / 2)), QPointF(x, lane.y + lane.h - 1))
+            if by_key and '普攻' not in name and '普通攻击' not in name:
+                self._lane_label(painter, colors, metrics, lane, x, name[:6])
+        elif kind == 'rej':
+            red = QColor(REJECT_COLOR)
+            painter.setPen(QPen(red, 2))
+            painter.drawLine(QPointF(x - 3, lane.y + 3), QPointF(x + 3, lane.y + 9))
+            painter.drawLine(QPointF(x + 3, lane.y + 3), QPointF(x - 3, lane.y + 9))
+            self._lane_label(painter, colors, metrics, lane, x, '没出' + name[:4], red)
+        elif kind == 'con':
+            painter.setPen(color)
+            painter.drawText(QPointF(x - 5, lane.y + 12), '★')
+        elif kind == 'swap':
+            bottom = lane.y + lane.h - 1
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(color)
+            painter.drawPolygon([QPointF(x - 4, bottom), QPointF(x + 4, bottom), QPointF(x, bottom - 6)])
+            painter.setBrush(Qt.NoBrush)
+        else:
+            painter.setPen(QPen(colors['dim'], 1, Qt.DashLine))
+            painter.drawLine(QPointF(x, lane.y + 1), QPointF(x, lane.y + lane.h - 1))
+            label = {'mon': str(event.get('s') or ''), 'dead': '倒下', 'brk': '破弱'}.get(kind, kind)
+            self._lane_label(painter, colors, metrics, lane, x, label, colors['dim'])
 
     def _draw_logs(self, painter, colors, metrics, lane, event):
         x = self.x_at(event['t'])
@@ -498,6 +565,8 @@ class TimelineCanvas(QWidget):
                 for item in self._visible(lane, t - tolerance, t + tolerance):
                     t0, t1 = _start(item), _end(item)
                     d = 0 if t0 <= t <= t1 else min(abs(t - t0), abs(t - t1))
+                    if lane.kind == 'game' and t1 > t0 and d == 0:
+                        d = tolerance  # 演出那一段最后才轮到, 先给段里的出招
                     if d <= tolerance and (best_d is None or d < best_d):
                         best, best_d = item, d
                 return lane, best
@@ -505,6 +574,8 @@ class TimelineCanvas(QWidget):
 
     def _tooltip(self, lane, item):
         run = self.run
+        if lane.kind == 'game' and isinstance(item, dict):
+            return self._game_tooltip(item)
         if isinstance(item, dict):
             kind, text = describe(run, item)
             source = source_text(item)
@@ -528,6 +599,21 @@ class TimelineCanvas(QWidget):
             text += f'  (HUD 不在或没认全, 算{run.char_name(item.slot)}的)'
         source = source_text(item.event)
         return f'{item.t:.3f}s  {text}' + (f'\n{source}' if source else '')
+
+    def _game_tooltip(self, item):
+        """同一刻常有好几件(延奏、变奏、协奏用掉、换人同一毫秒): 附近的都列出来, 在演出里再说一句。"""
+        run = self.run
+        if item['k'] == 'stop':
+            near = [item]
+        else:
+            tolerance = max(0.03, 6 / self.pps)
+            near = [e for e in run.game.between(item['t'] - tolerance, item['t'] + tolerance)
+                    if _game_shown(e) and e['k'] != 'stop'][:8] or [item]
+        lines = [f"{e['t']:.3f}s  {game_text(e, run.game_name)}" for e in near]
+        stop = run.game.stop_at(item['t']) if item['k'] != 'stop' else None
+        if stop is not None:
+            lines.append(f"(在演出里: {game_text(stop, run.game_name)})")
+        return '\n'.join(lines)
 
     def _cursor_rect(self, t):
         if t is None:
@@ -635,6 +721,7 @@ NOW_LOG_WINDOW = 1.5
 NOW_LOGS = 6
 NOW_READS = 8
 NOW_NEXT = 5
+NOW_GAME = 8
 # 画面左上角「操作」那一行: 只看这么多秒内按的键, 最多这么多个, 最后一个按下不到 OP_FLASH 秒时亮着
 OPS_WINDOW = 2.0
 OPS_MAX = 6
@@ -1452,6 +1539,16 @@ def build_moments(run):
     for event in run.marks:
         moments.append((event['t'], f"打点 {html.escape(str(event.get('name')))} = "
                                     f"{html.escape(_num_text(event.get('v')))}"))
+    if run.game is not None:
+        # 游戏里只挑大事: 演出、没放出来、协奏满、怪的状态; 每一招都放进来就跳不动了
+        warn = theme.color('warning').name()
+        for event in run.game.events:
+            kind = event['k']
+            if kind in ('rej', 'con', 'mon', 'dead') or (kind == 'stop' and event.get('x') == 'u'):
+                text = html.escape(game_text(event, run.game_name))
+                if kind == 'rej':
+                    text = f'<span style="color:{warn}">{text}</span>'
+                moments.append((event['t'], f'<span style="color:{dim}">游戏</span> {text}'))
     moments.sort(key=lambda m: m[0])
     return moments
 
@@ -1462,7 +1559,7 @@ def _short(text, limit):
 
 
 class NowPanel(Card):
-    """右边「此刻」: 光标这一刻读了哪些屏、前后 1.5 秒的日志、接下来发生什么; 点读屏事件时下面显示读的那块原图。
+    """右边「此刻」: 光标这一刻读了哪些屏、前后 1.5 秒的日志和游戏里的事、接下来发生什么; 点读屏事件时下面显示读的那块原图。
     底下两个开关: 事件表(在下面展开事件表和分圈对比)、全部泳道(时间线画全读屏和日志)。"""
     drawerToggled = Signal(bool)
     lanesToggled = Signal(bool)
@@ -1520,6 +1617,9 @@ class NowPanel(Card):
         self.more_label.linkActivated.connect(lambda _: self.set_lanes(True))
         section(f'前后 {NOW_LOG_WINDOW:g} 秒日志')
         self.logs_label = text_label()
+        # 游戏自己的日志: 没对上游戏日志的局整节不显示
+        self.game_title = section('游戏里')
+        self.game_label = text_label()
         section('接下来')
         self.next_label = text_label()
         self.crop_title = section('读屏原图')
@@ -1563,6 +1663,9 @@ class NowPanel(Card):
         self._moment_ts = [m[0] for m in moments]
         self._read_starts = [[e['t'] for e in row.events] for row in run.reads] if run is not None else []
         self._log_ts = [e['t'] for e in run.logs] if run is not None else []
+        has_game = run is not None and run.game is not None
+        self.game_title.setVisible(has_game)
+        self.game_label.setVisible(has_game)
         if media is not None and media.crops:
             self._clear_crop('点时间线上的读屏或打点、或者事件表里的读屏行, 这里显示读的那块原图(不缩)。')
         else:
@@ -1572,12 +1675,13 @@ class NowPanel(Card):
     def show_time(self, t):
         if self.run is None:
             self.time_label.setText('')
-            for label in (self.reads_label, self.more_label, self.logs_label, self.next_label):
+            for label in (self.reads_label, self.more_label, self.logs_label, self.game_label, self.next_label):
                 label.setText('')
             return
         self.time_label.setText(f'{t:.2f}s')
         self._show_reads(t)
         self._show_logs(t)
+        self._show_game(t)
         self._show_next(t)
 
     def _colors(self):
@@ -1645,6 +1749,35 @@ class NowPanel(Card):
         self.logs_label.setText('<table cellspacing="0" cellpadding="1">' + ''.join(rows) + '</table>' if rows else
                                 f'<span style="color:{dim}">前后 {NOW_LOG_WINDOW:g} 秒没有日志</span>')
 
+    def _show_game(self, t):
+        """前后 1.5 秒游戏里出了什么招、谁没放出来、演出还剩多久; 此刻之后的画淡。"""
+        game = self.run.game
+        if game is None:
+            return
+        dim, warn, _ = self._colors()
+        events = [e for e in game.between(t - NOW_LOG_WINDOW, t + NOW_LOG_WINDOW) if _game_shown(e)]
+        if len(events) > NOW_GAME:
+            events = sorted(sorted(events, key=lambda e: abs(e['t'] - t))[:NOW_GAME], key=lambda e: e['t'])
+        rows = []
+        # 演出这一行放在表格外面: 放进表格(跨两列)会把时间那一列撑宽
+        stop = game.stop_at(t)
+        head = (f'<div><b>演出中</b> {html.escape(game_text(stop, self.run.game_name))}'
+                f' <span style="color:{dim}">· 还剩 {stop["t2"] - t:.2f}s</span></div>') if stop is not None else ''
+        for event in events:
+            slot = self.run.game_slot(event)
+            dot = SLOT_COLORS[slot % len(SLOT_COLORS)] if slot is not None and slot >= 0 else dim
+            text = html.escape(_short(game_text(event, self.run.game_name), 60))
+            if event['k'] == 'rej':
+                text = f'<span style="color:{warn}">{text}</span>'
+            elif event['t'] > t:
+                text = f'<span style="color:{dim}">{text}</span>'
+            rows.append(f'<tr><td style="color:{dim}">{event["t"]:.2f}&nbsp;</td>'
+                        f'<td><span style="color:{dot}">●</span> {text}</td></tr>')
+        if rows:
+            self.game_label.setText(head + '<table cellspacing="0" cellpadding="1">' + ''.join(rows) + '</table>')
+        else:
+            self.game_label.setText(head or f'<span style="color:{dim}">前后 {NOW_LOG_WINDOW:g} 秒游戏里没动静</span>')
+
     def _show_next(self, t):
         dim = self._colors()[0]
         i = bisect.bisect_right(self._moment_ts, t + 0.0005)
@@ -1701,8 +1834,12 @@ class EventModel(QAbstractTableModel):
         self.run = run
         self.rows = []
         self.events = list(run.events) if run is not None else []
+        if run is not None and run.game is not None:
+            # 游戏日志里的事件按时间插进去(后台被动太多, 不放)
+            self.events = sorted(self.events + [e for e in run.game.events if not is_minor(e)],
+                                 key=lambda e: e.get('t', 0))
         if run is not None:
-            for event in run.events:
+            for event in self.events:
                 kind, text = describe(run, event)
                 self.rows.append((event.get('t', 0), run.field_label_at(event.get('t', 0)), kind, text,
                                   source_text(event)))
@@ -1748,6 +1885,8 @@ class AxisRecorderTab(QWidget):
     # 打包/解包线程做完发回界面线程: zip 路径(解包是那一局的路径), 出错时是异常
     packed = Signal(object)
     unpacked = Signal(object)
+    # 手动对上游戏日志的线程做完: (那一局的路径, 写出的文件路径或异常)
+    matched = Signal(object)
     # 主窗口按 config.py 的 custom_tabs 建这一页时要读的两样
     add_after_default_tabs = True
     executor = None
@@ -1772,6 +1911,7 @@ class AxisRecorderTab(QWidget):
         self._listing = None
         self._packing = False
         self._unpacking = False
+        self._matching = False
         self._was_recording = False
         self._refresh_due = REFRESH_TICKS
         self._last_tick = 0.0
@@ -1781,6 +1921,7 @@ class AxisRecorderTab(QWidget):
         self._compare_text = ''
         self.packed.connect(self._on_packed)
         self.unpacked.connect(self._on_unpacked)
+        self.matched.connect(self._on_matched)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 10)
@@ -1805,11 +1946,14 @@ class AxisRecorderTab(QWidget):
         self.pack_button = PushButton('打包反馈', variant='tonal')
         self.pack_button.clicked.connect(self._pack_feedback)
         self.more_button = PushButton('⋯')
-        self.more_button.setToolTip('打开反馈包、打开文件夹、清空导出原图')
+        self.more_button.setToolTip('打开反馈包、对上游戏日志、打开文件夹、清空导出原图')
         self.more_menu = QMenu(self)
         self.import_action = self.more_menu.addAction('打开反馈包…', self._open_feedback)
         self.import_action.setToolTip('选别人发来的反馈包 zip, 解压到记录目录下的 imported 文件夹(只留最近 10 个)直接打开看,\n'
                                       '和本地记录分开放, 开新局时不会被删')
+        self.game_action = self.more_menu.addAction('对上游戏日志', self._match_game_log)
+        self.game_action.setToolTip('打完一局会自动对上; 这局没对上(打的时候关着、或者是以前的局)时在这里读一次。\n'
+                                    '游戏的日志满 20MB 就换一份, 旧的留一阵子会被游戏删掉, 太早的局读不到')
         self.folder_action = self.more_menu.addAction('打开文件夹', self._open_folder)
         self.clear_action = self.more_menu.addAction('清空导出原图', self._clear_exports)
         self.more_menu.setToolTipsVisible(True)
@@ -2044,6 +2188,9 @@ class AxisRecorderTab(QWidget):
             run.video = load_video_info(run.path)  # 打完一两分钟后对时结果才写出来
             self._update_summary()
             self.frame_panel.refresh_caption()
+        if (run is not None and run.game is None and run.end is not None
+                and os.path.isfile(game_log_path(run.path)) and run.load_game()):
+            self._reload_game()  # 游戏日志收尾十几秒后才对上
         summaries = list_runs(self.out_dir) + list_imported_runs(self.out_dir)
         listing = [(s.path, s.finished, round(s.duration, 1)) for s in summaries]
         if not force and listing == self._listing:
@@ -2110,11 +2257,64 @@ class AxisRecorderTab(QWidget):
             self.summary.setText(f'读不了这份记录: {error}')
         self._fill_lap_table()
         self._update_pack_button()
+        self._update_game_action()
         if self.pages.currentIndex() == 2:
             self._update_compare()
         self.t = 0.0
         if self.run is not None:
             self._set_time(0.0, 'load')
+
+    def _reload_game(self):
+        """游戏日志的事件读进来了: 重画泳道、此刻、事件表, 光标不动。"""
+        t = self.t
+        self.moments = build_moments(self.run)
+        self._moment_times = [m[0] for m in self.moments]
+        self.canvas.set_run(self.run)
+        self.model.set_run(self.run)
+        self.now_panel.set_run(self.run, self.media, self.moments)
+        self._fit_progress()
+        self._update_summary()
+        self._update_game_action()
+        self._set_time(t, 'load')
+
+    def _update_game_action(self):
+        run = self.run
+        # 导入的反馈包是别人机器上打的, 本机的游戏日志里没有
+        usable = (run is not None and run.end is not None and bool(run.header.get('wall'))
+                  and import_root(run.path) is None and not self._matching)
+        self.game_action.setEnabled(usable)
+        self.game_action.setText('对上游戏日志(重读)' if run is not None and run.game is not None else '对上游戏日志')
+
+    def _match_game_log(self):
+        run = self.run
+        if run is None or self._matching or not run.header.get('wall'):
+            return
+        wall0 = float(run.header['wall'])
+        self._matching = True
+        self._update_game_action()
+        threading.Thread(target=self._match_worker, args=(run.path, wall0, wall0 + run.duration),
+                         name='axis_recorder_gamelog', daemon=True).start()
+
+    def _match_worker(self, path, wall0, wall1):
+        try:
+            result = capture_game_log(path, wall0, wall1, busy=self._recording)
+        except Exception as e:
+            result = e
+        try:
+            self.matched.emit((path, result))
+        except RuntimeError:
+            pass
+
+    def _on_matched(self, payload):
+        path, result = payload
+        self._matching = False
+        self._update_game_action()
+        if isinstance(result, Exception):
+            self._toast('error', '没对上游戏日志', str(result) or repr(result))
+            return
+        if self.run is not None and self.run.path == path and self.run.load_game():
+            self._reload_game()
+            self._toast('success', '对上游戏日志了', self.run.game.summary())
 
     def _fill_lap_box(self):
         self.lap_box.blockSignals(True)

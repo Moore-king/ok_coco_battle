@@ -18,9 +18,16 @@ from pathlib import Path
 from ok import Logger
 
 from coco_src.char.CustomCharLoader import TEAM_CODE_OVERRIDE_BUILTIN, get_custom_team_folder, normalize_team
+from coco_src.combat.AxisWatch import f_settings
 from coco_src.endgame.characters import team_zh
 
 logger = Logger.get_logger(__name__)
+
+# 程序按了 F 以后等「F 之后等待(秒)」时多等的一点: 等完马上开打, 第一下 do_perform 紧接着就来问启动轴门, 差一毫秒也会被挡
+F_DELAY_MARGIN = 0.05
+# 等的时候按键时刻可能被往后挪(物理 F 监视看得到前台发的键, 会再记一次, 比这里晚一点), 跟着多等, 但最多多等这么久
+F_DELAY_EXTRA_CAP = 1.0
+F_DELAY_TRIES = 10  # sleep 没睡够也别在这里打转
 
 CODE_BUILTIN = 'builtin'
 CODE_LIVE = 'live'
@@ -107,12 +114,42 @@ def use_team_code(task, overrides):
         task.team_code_overrides = previous
 
 
-def note_program_f_press(task, now=None):
-    """程序自己按了 F 开战: 记成玩家亲手按的。
+def program_f_delay(task):
+    """「F 之后等待(秒)」(自动战斗的设置): 手动按 F 时等这么久才开打, 持宏队伍的启动轴门也按它等怪。读不到当 0。"""
+    try:
+        return max(0.0, float(f_settings(task)[1]))
+    except Exception:  # noqa: BLE001 设置读不出来就当不用等, 别让打本停在这
+        return 0.0
 
-    持宏队伍的启动轴靠 task._f_last_press(物理 F)重新武装, 程序发的 F 物理 F 监视看不到;
-    这里补上, 「F 之后等待秒数」照样生效, 每层都从启动轴第一格开始。"""
+
+def note_program_f_press(task, now=None, pressed=True):
+    """程序自己开打: 记成玩家亲手按了 F, 持宏队伍第一下 do_perform 就从启动轴第一格开始。返回记下的按键时刻。
+
+    持宏队伍的启动轴靠 task._f_last_press(物理 F)重新武装, 程序发的 F 物理 F 监视看不到, 这里补上。
+    队伍代码的启动轴门(opener_blocked_by)在按键后不满「F 之后等待(秒)」时说「还在等怪」、不跑启动轴:
+    有的队先跑一整圈循环轴、打完才补启动轴, 有的交回框架空一秒。手动按 F 碰不上, 因为自动战斗等够这个秒数才开打
+    (AutoCombatTask.should_start_combat_by_key); 打本以前按完 F 立刻开打(12-14 矩阵实机: 第一下离 F 才
+    0.00~0.02 秒, 赞菲维/长露船/日月守/心锁莉都是开打 40~60 秒后才跑启动轴)。所以照手动的来:
+        pressed=True   程序刚按了 F: 等够这个秒数再返回, 跟手动一样对齐刷怪
+        pressed=False  没按 F(计时已经在走就直接打、海墟过图换下半): 不用等怪, 按键时刻往前记这么多(再多一点), 门直接放行
+    """
+    delay = program_f_delay(task)
     now = time.time() if now is None else now
+    if not pressed:
+        now -= delay + F_DELAY_MARGIN
     task._f_last_press = now
     task._f_pressed_at = now
+    if pressed and delay > 0:
+        _wait_after_f(task, delay)
     return now
+
+
+def _wait_after_f(task, delay):
+    """等到最近一次按键(task._f_last_press, 物理 F 监视可能刚把它往后挪过)过去 delay 秒。停任务时 task.sleep 会抛出去。"""
+    sleep = getattr(task, 'sleep', None) or time.sleep
+    give_up = time.time() + delay + F_DELAY_MARGIN + F_DELAY_EXTRA_CAP
+    for _ in range(F_DELAY_TRIES):
+        left = min(task._f_last_press + delay + F_DELAY_MARGIN, give_up) - time.time()
+        if left <= 0:
+            return
+        sleep(left)

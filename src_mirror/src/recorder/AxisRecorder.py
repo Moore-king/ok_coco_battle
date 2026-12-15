@@ -51,6 +51,7 @@ class AxisRecorderTask(TriggerTask):
     KEEP_KEY = '保留最近几局'
     READS_KEY = '记录读屏'
     LOGS_KEY = '记录日志'
+    GAME_LOG_KEY = '对上游戏日志'
     ALL_TASKS_KEY = '也记录其它战斗任务'
     FRAMES_KEY = '整局存画面'
     FRAMES_QUALITY_KEY = '整局画面清晰度'
@@ -80,6 +81,7 @@ class AxisRecorderTask(TriggerTask):
             self.KEEP_KEY: 50,
             self.READS_KEY: True,
             self.LOGS_KEY: True,
+            self.GAME_LOG_KEY: True,
             self.ALL_TASKS_KEY: False,
             self.FRAMES_KEY: True,
             self.FRAMES_QUALITY_KEY: DEFAULT_QUALITY,
@@ -122,6 +124,9 @@ class AxisRecorderTask(TriggerTask):
             self.KEEP_KEY: '超过这个数就删最早的记录(每局几百 KB 到几 MB)',
             self.READS_KEY: '记录队伍代码每次读屏的结果(找图、颜色占比、冷却、协奏), 连续读到一样的合成一段',
             self.LOGS_KEY: '把这一局里打的日志一起记进时间线',
+            self.GAME_LOG_KEY: ('打完一局读鸣潮自己的日志(游戏目录 Client\\Saved\\Logs), 把每一招什么时候出的、'
+                                '没放出来的原因、大招演出、协奏满、Boss 瘫痪和倒下对到时间线上。'
+                                '只存挑出来的这些, 原文里的登录信息不存'),
             self.ALL_TASKS_KEY: '默认只记自动战斗; 打开后刷声骸、讨伐这类任务的战斗也记',
             self.FRAMES_KEY: '每秒 4 帧存下来, 复盘页里画面跟着时间线走; 存多清楚看下一项',
             self.FRAMES_QUALITY_KEY: ('越清楚复盘页放大看得越清, 拿去给别的 AI 也认得出小字; 代价是占硬盘、反馈包更大。'

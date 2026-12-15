@@ -129,9 +129,13 @@ from coco_src.endgame.roster import load_book, save_book
 
 from coco_src.endgame.settings import (
 
-    COPY_CHOICES, COPY_FLOORS, OPTIONS_DEFAULT, copy_teams_for_plan, manual_picks, manual_teams, matrix_stable,
+    COPY_CHOICES, COPY_FLOORS, OPTIONS_DEFAULT, STYLES, STYLE_AUTO, STYLE_PLAN, copy_teams_for_plan, for_style,
 
-    mode_option, stored_copy_teams, tower_slots, wastes_level_picks, wastes_token_picks, with_mode_option,
+    is_auto, manual_picks, manual_teams, matrix_stable, mode_option, mode_style, stored_copy_teams,
+
+    style_from_label, style_label, tower_slots, wastes_level_picks, wastes_token_picks, with_mode_option,
+
+    with_mode_style,
 
 )
 
@@ -164,6 +168,29 @@ logger = Logger.get_logger(__name__)
 MODES = (MODE_TOWER, MODE_MATRIX, MODE_WASTES)
 
 MODE_TABS = {MODE_TOWER: '深塔', MODE_MATRIX: '矩阵', MODE_WASTES: '海墟'}
+
+# 打法(每个本各选各的, 见 settings.mode_style): 下拉的悬停说明、开始按钮的悬停说明跟着换
+STYLE_TIP = ('按配队表: 照下面的配队打, 手选的队、轴、信物照用\n'
+             '全自动分析(测试): 不看手选, 打的时候读怪的属性、抗性和这期的 BUFF 现挑队; '
+             '矩阵还会打差了重打或换队, 深塔先读每层的深境干扰\n'
+             '矩阵两种打法都读怪、每局的分记下来给出分模型学')
+RUN_CAPTIONS = {
+    MODE_TOWER: {
+        STYLE_PLAN: '按上面深塔的配队一层层自动打, 大世界或深塔里都能开始。漂泊者的形态编队时切不了, 先切成轴要的',
+        STYLE_AUTO: '先读每层的深境干扰再给每层挑队, 一层层自动打, 大世界或深塔里都能开始。漂泊者的形态编队时切不了, '
+                    '先切成轴要的',
+    },
+    MODE_MATRIX: {
+        STYLE_PLAN: '按上面矩阵的配队打分和剩余疲劳一队队挑人打, 打完点下一队伍接着打; 从大世界或下一队的编队页开始',
+        STYLE_AUTO: '每队开打前读怪和剩余血量, 用出分模型现挑队、打差了重打或换队; 从大世界或下一队的编队页开始',
+    },
+    MODE_WASTES: {
+        STYLE_PLAN: '按上面海墟的配队一层层编队、换信物、开打, 大世界或冥歌海墟里都能开始。漂泊者的形态编队时切不了, '
+                    '先切成轴要的',
+        STYLE_AUTO: '队和信物都由程序挑, 一层层编队、开打, 大世界或冥歌海墟里都能开始。漂泊者的形态编队时切不了, '
+                    '先切成轴要的',
+    },
+}
 
 PLAN_COLUMNS = ('位置', '建议', '队伍(一二三号位)', '用哪份轴', '增幅', '类别/来源', '代码', '提示')
 
@@ -2554,6 +2581,15 @@ class EndgameTab(CustomTab):
 
         row.addWidget(self.generic_check)
 
+        # 打法(每个本各选各的, 存 mode_options[玩法]['style'], 见 settings.mode_style): 改了换打法重排配队表
+        self.style_combo = ComboBox([style_label(style) for style in STYLES], parent=self)
+
+        self.style_combo.setToolTip(STYLE_TIP)
+
+        self.style_combo.currentTextChanged.connect(self._on_style_changed)
+
+        row.addWidget(self.style_combo)
+
         self.stable_check = QCheckBox('打稳态协议')  # 只有矩阵有; 低难度、会复写, 默认不打
 
         self.stable_check.setToolTip('稳态协议会复写, 一般不用打; 勾上才排稳态的队, 自动矩阵才能选它')
@@ -2944,7 +2980,7 @@ class EndgameTab(CustomTab):
 
         gold, resist = self._wastes_cache() if self._current_mode() == MODE_WASTES else ((), {})
 
-        return PlanOptions(allow_advanced=self.advanced_check.isChecked(),
+        plan = PlanOptions(allow_advanced=self.advanced_check.isChecked(),
 
                            allow_generic=self.generic_check.isChecked(),
 
@@ -2967,6 +3003,9 @@ class EndgameTab(CustomTab):
                            wastes_gold=tuple(gold),
 
                            wastes_resist=resist)
+
+        # 打法(每个本各选各的): 全自动分析不看手选的, 配队表显示程序要怎么排; 和打本任务的 settings.plan_options 同款换算
+        return for_style(plan, is_auto(self.options, self._current_mode()))
 
 
 
@@ -3214,6 +3253,24 @@ class EndgameTab(CustomTab):
 
         self._replan()
 
+    def _on_style_changed(self, label):
+
+        """打法下拉改的是当前这个本的; 存盘重排(全自动分析重排后配队表显示程序要怎么排)。"""
+
+        mode = self._current_mode()
+
+        style = style_from_label(label)
+
+        if style is None or style == mode_style(self.options, mode):
+
+            return
+
+        self.options['mode_options'] = with_mode_style(self.options, mode, style)
+
+        self._sync_style_captions()
+
+        self._replan()
+
 
 
     def _sync_mode_options(self):
@@ -3230,6 +3287,14 @@ class EndgameTab(CustomTab):
 
             check.blockSignals(False)
 
+        self.style_combo.blockSignals(True)
+
+        self.style_combo.setCurrentText(style_label(mode_style(self.options, mode)))
+
+        self.style_combo.blockSignals(False)
+
+        self._sync_style_captions()
+
         chosen = set(wastes_level_picks(self.options))
 
         for level, check in self.level_checks.items():
@@ -3239,6 +3304,18 @@ class EndgameTab(CustomTab):
             check.setChecked(level in chosen)
 
             check.blockSignals(False)
+
+    def _sync_style_captions(self):
+
+        """开始按钮的悬停说明跟着当前页签的打法换(初始化时按钮还没建, 静默跳过)。"""
+
+        button = getattr(self, f'{self._current_mode()}_button', None)
+
+        captions = RUN_CAPTIONS.get(self._current_mode(), {}).get(mode_style(self.options, self._current_mode()))
+
+        if button is not None and captions:
+
+            button.setToolTip(captions)
 
 
 

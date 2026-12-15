@@ -11,6 +11,7 @@ import time
 import shutil
 import zipfile
 
+from .gamelog import game_log_path
 from .media import (EXPORT_DIR, LOW_WIDTH, MediaIndex, estimate_standard_bytes, finished_exports, folder_bytes,
                     frames_width, media_paths, standard_media)
 from .recorder import RUN_FILE_RE
@@ -73,8 +74,10 @@ class FeedbackPlan:
         self.run_path = run_path
         self.out_dir = out_dir
         self.name = os.path.basename(run_path)
-        # 录屏对时结果(<stem>.video.json)跟着整局画面一起带上, 录屏本身太大不带
-        self.media = [p for p in (*media_paths(run_path), video_info_path(run_path)) if os.path.isfile(p)]
+        # 录屏对时结果(<stem>.video.json)跟着整局画面一起带上, 录屏本身太大不带;
+        # 游戏日志只带挑出来的事件(<stem>.game.json), 游戏日志原文有登录信息, 不带
+        self.media = [p for p in (*media_paths(run_path), video_info_path(run_path), game_log_path(run_path))
+                      if os.path.isfile(p)]
         index = MediaIndex(run_path) if self.media else None
         self.frames = len(index.frames) if index else 0
         self.frame_width = frames_width(index) if index else 0
@@ -209,6 +212,9 @@ def summary_text(info, run, lap_slot):
         f"axis_runs/{info['run']}  这局的按键、读屏、在场、日志记录",
         frames_line(info),
     ]
+    if run.game is not None:
+        lines.append(f"axis_runs/{os.path.basename(game_log_path(info['run']))}  "
+                     '游戏日志里挑出的出招、没放出来、演出、协奏、怪状态(不含原文)')
     if exports:
         lines.append(f"axis_runs/{EXPORT_DIR}/  F8 导出 {len(exports)} 次 {sum(e['images'] for e in exports)} 张原图: "
                      + ', '.join(f"{e['from']:.2f}~{e['to']:.2f}s" for e in exports))

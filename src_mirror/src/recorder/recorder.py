@@ -17,6 +17,7 @@ from pathlib import Path
 
 from ok import Logger
 
+from .gamelog import CAPTURE_DELAY, GameLogError, capture as capture_game_log, game_log_path
 from .manual import ManualDriver
 from .screenrec import video_info_path
 from .media import (DEFAULT_QUALITY, HOTKEYS, RING_IDLE_KEEP, FrameSink, HotkeyThread, MediaWriter, export_frames, prune_media,
@@ -321,6 +322,8 @@ class Recorder:
         self.hotkey = None
         self.last_export = None
         self._exporting = False
+        # 收尾后等多久读游戏日志(测试改成 0)
+        self.game_log_delay = CAPTURE_DELAY
         self.manual = ManualDriver(self)
 
     # ---------- 安装 / 卸载 ----------
@@ -1156,6 +1159,7 @@ class Recorder:
             except OSError:
                 pass
             self._prune()
+            self._game_log_later(run, end_event)
 
     def _prune(self):
         owner = self.owner
@@ -1167,7 +1171,7 @@ class Recorder:
                 pass
         paths = list_run_files(self.out_dir)
         for path in paths[:max(0, len(paths) - keep)]:
-            for doomed in (path, video_info_path(path)):
+            for doomed in (path, video_info_path(path), game_log_path(path)):
                 try:
                     os.remove(doomed)
                 except OSError:
@@ -1177,6 +1181,29 @@ class Recorder:
         except (TypeError, ValueError):
             frame_runs = DEFAULT_FRAME_RUNS
         prune_media(self.out_dir, list_run_files(self.out_dir), frame_runs)
+
+    def _game_log_later(self, run, end_event):
+        """收尾后在后台等一会儿, 把这局的游戏日志(出招、演出、协奏…)挑出来存在记录旁边, 复盘页的「游戏」泳道用。"""
+        if not run.path or not self._option('GAME_LOG_KEY', True):
+            return None
+        try:
+            wall1 = run.wall0 + float(end_event.get('t') or 0)
+        except (TypeError, ValueError):
+            return None
+        thread = threading.Thread(target=self._capture_game_log, args=(run.path, run.wall0, wall1),
+                                  name='axis_recorder_gamelog', daemon=True)
+        thread.start()
+        return thread
+
+    def _capture_game_log(self, path, wall0, wall1):
+        if self.game_log_delay > 0:
+            time.sleep(self.game_log_delay)
+        try:
+            capture_game_log(path, wall0, wall1, busy=lambda: self.run is not None)
+        except GameLogError as e:
+            logger.info(f'跑轴记录: 这局没对上游戏日志: {e}')
+        except Exception as e:
+            logger.warning(f'跑轴记录: 读游戏日志出错: {e!r}')
 
     def _write(self, run_file, event):
         run_file.handle.write(json.dumps(event, ensure_ascii=False, separators=(',', ':'), default=_json_default)
