@@ -104,6 +104,9 @@ BG_KEY = 'Background Image'
 PAGE_KEY = 'Onetime Page'  # 右卡停在哪个页签
 
 BG_FILE_STEM = 'home_background'  # 选的图复制成 configs/home_background.<后缀>, 原图挪走了也不丢
+# 包内置默认背景（v3.8.31.07）——用户未上传时回退用。绝对路径：Qt 的 QImage
+# 对相对路径的解析基准不稳定（cwd/appDir 歧义），按本文件位置推导，pyc 形态同样正确
+BG_BUILTIN = Path(__file__).resolve().parents[2] / 'assets' / 'home_background.jpg'
 
 BG_MAX_SIDE = 3840
 
@@ -1875,11 +1878,25 @@ class HomeTab(QWidget):
 
 
 
-    def _background_path(self):
+    def _user_background_path(self):
 
         value = self.config.get(BG_KEY) or ''
 
         return Path(value) if value else None
+
+
+
+    def _background_path(self):
+
+        """用户自定义图优先；未设置时回退包内置默认图（v3.8.31.07）。"""
+
+        user = self._user_background_path()
+
+        if user is not None:
+
+            return user
+
+        return BG_BUILTIN if BG_BUILTIN.exists() else None
 
 
 
@@ -1895,9 +1912,15 @@ class HomeTab(QWidget):
 
             if loaded.isNull():
 
-                logger.warning(f'主页: 背景图读不出来 {path}, 先用纯色')
+                logger.warning(f'主页: 自定义背景图读不出来 {path}, 回退内置默认')
 
-            else:
+                builtin = BG_BUILTIN if BG_BUILTIN.exists() else None
+
+                if builtin is not None:
+
+                    loaded = QImage(str(builtin))
+
+            if not loaded.isNull():
 
                 if max(loaded.width(), loaded.height()) > BG_MAX_SIDE:
 
@@ -2039,9 +2062,9 @@ class HomeTab(QWidget):
 
         menu.addAction('选择图片…', self._choose_background)
 
-        clear = menu.addAction('恢复纯色', self._clear_background)
+        clear = menu.addAction('恢复默认背景', self._clear_background)
 
-        clear.setEnabled(self._background_path() is not None)
+        clear.setEnabled(self._user_background_path() is not None)
 
         # 按钮贴着右边, 菜单右边对齐按钮往左展开
 
