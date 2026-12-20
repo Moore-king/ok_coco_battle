@@ -8,11 +8,12 @@
   数据里伤害类型的编号: 0 普攻 1 重击 2 共鸣解放 3 变奏 4 共鸣技能 5 声骸技能 7 延奏 12 震谐 14 骇破 15 恒谐;
 再按常见打法估成占比(加起来 1, 粗估: 差一两成不影响选卡; 换卡重打的记录会再修正)。
 新角色: 去 nanoka 看他的标签和每段伤害写的类型, 照着补一行(不补就按定位用一份通用的, 日志里会提)。
+限定五星的副C、辅助再看共鸣链, 有给全队的增伤就在 TEAM_CHAINS 补一行(不补按 TEAM_CHAIN_DEFAULT)。
 """
 from dataclasses import dataclass
 
 from coco_src.char.BaseChar import CharType, Elements
-from coco_src.endgame.characters import ROVER, char_info, rover_role
+from coco_src.endgame.characters import ROVER, char_info, mode_by_team, rover_role
 
 # ---- 伤害类别(卡上写的就是这些字) ----
 BASIC, HEAVY, SKILL, LIB, INTRO, OUTRO, ECHO = '普攻', '重击', '共鸣技能', '共鸣解放', '变奏', '延奏', '声骸技能'
@@ -140,7 +141,7 @@ PROFILES = {
     'YangYangSp': _d({HEAVY: .65, BASIC: .10, INTRO: .05, OUTRO: .03, HB: .08, ECHO: .09}, (HAVOC_BANE,)),  # 重击伤害/虚湮
 }
 
-# 双模态角色: 轴写了用哪个模态就用那一份(characters.DUAL_MODES); 没写用 PROFILES 里那份
+# 双模态角色: 按这支队用的模态取(characters.DUAL_MODES、MODE_RULES); 模态定不下来用 PROFILES 里那份
 MODE_PROFILES = {
     ('Aemeath', '聚爆'): _d({LIB: .62, BU: .13, BASIC: .07, SKILL: .04, INTRO: .04, ECHO: .10}, (FUSION_BURST,)),
     ('Aemeath', '震谐'): _d({LIB: .55, RUPTURE: .20, BASIC: .07, SKILL: .04, INTRO: .04, ECHO: .10}, (RUPTURE_OFF,)),
@@ -149,12 +150,10 @@ MODE_PROFILES = {
                        traits=(COORD,)),
     ('Lucilla', '霜渐'): PROFILES['Lucilla'],
     ('Lucilla', '声骸'): _d({ECHO: .72, SKILL: .12, INTRO: .10, BASIC: .06}),
-}
-# 轴没写模态时按队友猜: 和这些人一起就是这个模态(都不像就用 PROFILES 里那份)
-MODE_BY_TEAMMATE = {
-    'Hsin': ((('Suoming', 'Jinhsi'), '同奏'), (('Rover', 'Douling', 'Suisui'), '电磁')),
-    'Aemeath': ((('Mornye', 'Linnai', 'Luhesi', 'Qingxiao'), '震谐'), (('Denia', 'Chisa'), '聚爆')),
-    'Lucilla': ((('Galbrena', 'Qiuyuan', 'Xigelika', 'Phrolova'), '声骸'), (('Hiyuki', 'Suisui'), '霜渐')),
+    ('Denia', '聚爆'): _d({LIB: .70, BU: .10, BASIC: .05, INTRO: .05, ECHO: .10}, (FUSION_BURST,)),
+    ('Denia', '集谐'): _d({LIB: .80, BASIC: .05, INTRO: .05, ECHO: .10}, (CONVERGE_OFF,)),
+    ('Linnai', '震谐'): _d({BASIC: .60, RUPTURE: .25, SKILL: .05, INTRO: .02, LIB: .02, ECHO: .06}, (RUPTURE_OFF,)),
+    ('Linnai', '集谐'): _d({BASIC: .85, SKILL: .05, INTRO: .02, LIB: .02, ECHO: .06}, (CONVERGE_OFF,)),
 }
 
 ROVER_PROFILES = {
@@ -171,16 +170,47 @@ GENERIC = {
     CharType.HEALER: _d({BASIC: .40, SKILL: .20, LIB: .15, INTRO: .10, ECHO: .15}),
 }
 
+# ---- 队友的共鸣链(出分模型估一队的实力用; 用户 12-16 要的: 队友链数也要算, 特别是限定五星) ----
+# 四星、常驻五星、漂泊者几链都不算(planner.counted_chain)。12-16 把 20 个限定五星副C、辅助的共鸣链原文(nanoka)过了一遍:
+# 给全队的增伤多半在 2 链, 副C的 3、6 链加自己的伤害, 辅助别的链多是治疗、回能。分两块记。
+# ① 给全队的: {几链: 全队多打多少}, 按主C练好以后的面板折成最终伤害: 伤害加成 40% ≈ 18%, 伤害加深 25% ≈ 15%,
+#    攻击 40% ≈ 17%, 暴伤 50% ≈ 15%; 只加一类伤害、只给下一个登场的人的再打折。{} = 只加自己的
+TEAM_CHAINS = {
+    'Zhezhi': {4: .08}, 'Lucilla': {2: .10}, 'Suisui': {2: .15},
+    'Brant': {}, 'Lupa': {2: .18, 3: .10}, 'Mornye': {2: .11}, 'Denia': {2: .20}, ('Denia', '集谐'): {2: .12},
+    'Yinlin': {4: .07}, 'Rebecca': {2: .15}, 'Suoming': {2: .09, 6: .06},
+    'Ciaccona': {2: .17}, 'Iuno': {2: .25}, 'Qiuyuan': {2: .12},
+    'ShoreKeeper': {2: .17}, 'Phoebe': {2: .11}, 'Linnai': {2: .11}, 'Lily': {2: .13},
+    'Roccia': {2: .17}, 'Cantarella': {}, 'Chisa': {2: .22, 6: .04},
+}
+TEAM_CHAIN_DEFAULT = {2: .15}  # 表里没有的副C、辅助
+# ② 自己多打的: 0~6 链打的是 0 链的几倍(同一份原文粗估); 当队友的主C照副C的算
+OWN_CHAINS = {
+    CharType.SUB_DPS: (1.0, 1.15, 1.35, 2.0, 2.15, 2.4, 3.6),
+    CharType.HEALER: (1.0, 1.1, 1.2, 1.35, 1.4, 1.6, 3.2),
+}
+
+
+def team_chain(name, chain, role=None, mode=None):
+    """这个队友 chain 链时共鸣链给全队的增伤(1.0 = 没有); mode = 他用的共鸣模态。"""
+    gains = TEAM_CHAINS.get((name, mode), TEAM_CHAINS.get(name))
+    if gains is None:
+        gains = TEAM_CHAIN_DEFAULT if role in OWN_CHAINS else {}
+    factor = 1.0
+    for need, gain in gains.items():
+        if chain >= need:
+            factor *= 1 + gain
+    return factor
+
+
+def own_chain(role, chain):
+    """队友 chain 链时自己打的是 0 链的几倍。"""
+    table = OWN_CHAINS.get(role, OWN_CHAINS[CharType.SUB_DPS])
+    return table[min(len(table) - 1, max(0, int(chain or 0)))]
+
+
 # 一队里各人打的伤害占多少(和 matrix_model.boost_factor 一样): 挑大梁的主C 0.7、别的输出位 0.2、辅助 0.1, 再归一
 LEAD_WEIGHT, DPS_WEIGHT, SUPPORT_WEIGHT = 0.7, 0.2, 0.1
-
-
-def guess_mode(name, members=()):
-    """轴没写模态: 按队友猜(MODE_BY_TEAMMATE); 猜不出 None。"""
-    for partners, mode in MODE_BY_TEAMMATE.get(name, ()):
-        if any(partner in members for partner in partners):
-            return mode
-    return None
 
 
 def has_profile(name, rover_form=None):
@@ -202,8 +232,8 @@ def element_of(name, rover_form=None):
 
 
 def char_damage(name, rover_form=None, modes=None, members=()):
-    """这个人的伤害构成(CharDamage)。双模态按 modes; 漂泊者按形态; 没标签的按定位用通用的。"""
-    mode = (modes or {}).get(name) or guess_mode(name, members)
+    """这个人的伤害构成(CharDamage)。双模态按 modes, 没给的按队友定; 漂泊者按形态; 没标签的按定位用通用的。"""
+    mode = (modes or {}).get(name) or mode_by_team(name, members, rover_form)[0]
     if (name, mode) in MODE_PROFILES:
         return MODE_PROFILES[(name, mode)]
     if name == ROVER:

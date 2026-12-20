@@ -3,6 +3,7 @@
 先给每份代码打分(evaluate), 同一支队的几份只留一份(best_per_team), 再按玩法分配:
 - 深塔: 只排深境区(稳定区、实验区难度低, 不排)。每层一支队, 角色疲劳够就能跨层复用;
   从最难的层往下, 每层挑还用得起的最高分队。残响、回音之塔复写了的层不用打, 但那几层用的人照样扣疲劳。
+  全自动分析(PlanOptions.tower_auto)看每层的怪和干扰, 要打的层放在一起排(tower_model)。
 - 终焉矩阵: 稳态协议、奇点扩张的疲劳分开算, 各排各的; 每人一点疲劳(上一队), 奶位两点(MATRIX_TWO_STAMINA, 用户 12-11)。
   稳态协议默认挑 3 支不超疲劳、总分最高的;
   奇点扩张尽量多出队(用户 12-09 要的): 先在有轴的队、内置标准队里挑不超疲劳、总分最高的几队(auto_teams),
@@ -57,8 +58,8 @@ from coco_src.endgame.axis_catalog import (
 )
 from coco_src.endgame import wastes_tokens
 from coco_src.endgame.characters import (
-    CHEAP_CHAINS, DUAL_MODES, ELEMENT_ZH, ROLE_ZH, ROVER, ROVER_FORMS, all_characters, matrix_stamina, member_zh,
-    rover_role, team_zh,
+    CHEAP_CHAINS, DUAL_MODES, ELEMENT_ZH, RELEASE_AFTER, ROLE_ZH, ROVER, ROVER_FORM_ZH, ROVER_FORMS, all_characters,
+    matrix_stamina, member_zh, rover_role, team_zh,
 )
 
 KIND_SCORES = {
@@ -161,7 +162,9 @@ class PlanOptions:
     wastes_tokens: dict = field(default_factory=dict)  # 海墟每格带哪个信物 {slot_id: 全名}; 没有 = 自动挑
     wastes_gold: tuple = ()  # 本期金色信物从左到右 ((游戏里的名字, 属性), …)(打本时读到的); 没有 = 不知道
     wastes_resist: dict = field(default_factory=dict)  # 海墟每格的怪抗什么属性 {slot_id: (属性, …)}(打本时读到的)
-    tower_effects: dict = field(default_factory=dict)  # 深塔每层的深境干扰 {slot_id: tower_run.FloorEffect}(打本时读到的)
+    tower_auto: bool = False  # 深塔全自动分析: 怪的抗性、主C命座、疲劳一起算, 要打的层放在一起排(tower_model)
+    rover_form: Elements | None = None  # 漂泊者现在是哪个形态(打本时在角色列表上读到的): 要别的形态的队不排
+    tower_effects: dict = field(default_factory=dict)  # 深塔每层的怪和深境干扰 {slot_id: tower_run.FloorEffect}(打本时读到的)
 
 
 @dataclass
@@ -193,13 +196,17 @@ class Candidate:
 
 @lru_cache(maxsize=1)
 def release_rank():
-    """角色登记顺序(大体就是出场顺序) -> 0~1, 越新越大。"""
+    """角色登记顺序(大体就是出场顺序, 对不上的照 characters.RELEASE_AFTER 挪) -> 0~1, 越新越大。"""
     from coco_src.char.CharFactory import char_dict
     order = []
     for info in char_dict.values():
         name = info['cls'].__name__
         if name not in order:
             order.append(name)
+    for name, before in RELEASE_AFTER.items():
+        if name in order and before in order:
+            order.remove(name)
+            order.insert(order.index(before) + 1, name)
     last = max(len(order) - 1, 1)
     return {name: index / last for index, name in enumerate(order)}
 
@@ -254,6 +261,9 @@ def evaluate(entry, roster, mode, options=None):
     if missing:
         candidate.excluded = f'没有{team_zh(missing, form)}'
         return candidate
+    if ROVER in entry.members and form is not None and options.rover_form not in (None, form):
+        candidate.excluded = f'漂泊者现在是{ROVER_FORM_ZH.get(options.rover_form, "别的形态")}'
+        return candidate
     if entry.kind == KIND_FARM:
         candidate.excluded = '刷图轴(4C/速刷), 打本不用'
         return candidate
@@ -300,9 +310,10 @@ def evaluate(entry, roster, mode, options=None):
         warnings.append('说明里没认出号位, 按辅助→副C→主C排的, 开打前对一下说明')
     if entry.runs_custom_code and ROVER in entry.members and form is None:
         warnings.append('说明里没认出漂泊者用哪个形态, 开打前对一下说明')
+    modes = entry.play_modes
     for name in entry.members:
-        if entry.runs_custom_code and name in DUAL_MODES and name not in entry.char_modes:
-            hints.append(f'说明里没写{member_zh(name)}用哪个模态, 自动编队不切(按游戏里现在的)')
+        if name in DUAL_MODES and name not in modes:
+            hints.append(f'{member_zh(name)}用哪个模态定不下来, 自动编队不切(按游戏里现在的)')
     if entry.note:
         hints.append(entry.note)
     candidate.score = score
@@ -757,34 +768,6 @@ def tower_floors(towers=TOWER_ORDER, costs=None):
             for floor, cost in sorted(costs.get(tower, {}).items())]
 
 
-# 每层的深境干扰(tower_run.FloorEffect): 主C属性抗性降低 / 伤害提升的加分、抗性提升的扣分, 队伍体系对上说明里的
-# 体系加分。抗性 ±10% 差不多顶小半链, 所以只在命座差不多的队之间换(主C 差一链是 CORE_CHAIN_WEIGHT)
-TOWER_FAVOR_BONUS = 100
-TOWER_RESIST_PENALTY = 150
-TOWER_SYSTEM_BONUS = 100
-
-
-def tower_affinity(candidate, floor_key, options):
-    """这支队打这一层的加减分(没读到这层的深境干扰 0)。"""
-    effect = (options.tower_effects or {}).get(slot_id(floor_key))
-    if effect is None:
-        return 0.0
-    element = team_element(candidate.members, candidate.entry.rover_form)
-    value = 0.0
-    if element is not None and element in effect.favored:
-        value += TOWER_FAVOR_BONUS
-    if element is not None and element in effect.disfavored:
-        value -= TOWER_RESIST_PENALTY
-    if effect.systems:
-        from coco_src.endgame.matrix_model import team_systems  # matrix_model 引用了这里, 用到时再引
-        order = candidate.order or candidate.members
-        mine = {system for system, weight in team_systems(order, candidate.entry.rover_form, candidate.entry.char_modes)
-                if weight >= 1.0}
-        if mine & set(effect.systems):
-            value += TOWER_SYSTEM_BONUS
-    return value
-
-
 def _floor_difficulty(floor):
     # 深境之塔最难、扣得最多, 先给它挑; 同一座塔越高越难; 一样难的残响之塔先
     tower_rank = TOWER_ORDER.index(floor.tower) if floor.tower in TOWER_ORDER else len(TOWER_ORDER)
@@ -812,13 +795,14 @@ def _copy_teams_of(copy_teams, tower):
     return teams
 
 
-def plan_tower(entries, roster, options=None, floors=None, fatigue=None, budget=TOWER_FATIGUE):
+def plan_tower(entries, roster, options=None, floors=None, fatigue=None, held=None, budget=TOWER_FATIGUE):
     """深塔(深境区): 每层一支队。
 
     options.tower_copy: 残响、回音之塔复写到第几层。复写的层不用打, 但那几层用的人照样扣疲劳:
     填了复写的队(options.copy_teams, 一到三个人)就照填的扣; 没填的不扣, 计划里写明那几层的疲劳没算
     (实机看到复写的队常是另外的一两个人, 猜不出来, 不猜)。
     fatigue = 游戏里读到的剩余疲劳 {类名: 点数}(没给的人按 budget 算); 读到的已经扣过复写的, 不再扣。
+    held = {TowerFloor: 这层现在的记录是谁打的}: 他们重打自己那层不再扣疲劳(只有全自动分析看)。
     """
     options = options or PlanOptions()
     candidates, excluded, choices, natives = _prepare(entries, roster, MODE_TOWER, options)
@@ -869,14 +853,18 @@ def plan_tower(entries, roster, options=None, floors=None, fatigue=None, budget=
                                            for have, names in sorted(short.items())),)
         if notes:
             issues[floor] = notes
+    if options.tower_auto:
+        from coco_src.endgame.tower_model import assign  # tower_model 引用了这里, 用到时再引
+        open_floors = [floor for floor in fight if floor not in chosen and floor not in native_floors]
+        for floor, candidate in assign(candidates, open_floors, left, options.tower_effects, roster, held).items():
+            for name in set(candidate.members) - set((held or {}).get(floor, ())):
+                left[name] = left.get(name, 0) - floor.cost
+            chosen[floor] = candidate
     owned = roster.owned_classes()
     for floor in sorted(fight, key=_floor_difficulty, reverse=True):
         if floor in chosen:
             continue
-        pool = natives if floor in native_floors else candidates
-        if options.tower_effects:  # 读到了每层的深境干扰: 这层属性、体系对上的先挑(排序稳定, 一样的照原来先后)
-            pool = sorted(pool, key=lambda item: item.score + tower_affinity(item, floor.key, options), reverse=True)
-        for candidate in pool:
+        for candidate in natives if floor in native_floors else candidates:
             if all(left.get(name, 0) >= floor.cost for name in candidate.members):
                 for name in candidate.members:
                     left[name] -= floor.cost
@@ -891,12 +879,12 @@ def plan_tower(entries, roster, options=None, floors=None, fatigue=None, budget=
                     left[name] -= floor.cost
                 chosen[floor] = fill[0]
 
-    hints = {}  # 手选的、只剩这队能上的: 主C属性正好是这层抗性提升的, 提示一下(和海墟「这半场的怪抗…」一样)
+    hints = {}  # 只剩逆抗性的队能上的提示一下(和海墟「这半场的怪抗…」一样)
     for floor, candidate in chosen.items():
         effect = (options.tower_effects or {}).get(slot_id(floor.key))
         element = team_element(candidate.members, candidate.entry.rover_form)
-        if effect is not None and element is not None and element in effect.disfavored:
-            hints[floor] = (f'这层{ELEMENT_ZH.get(element, element)}抗性提升',)
+        if effect is not None and element is not None and element in effect.resisted:
+            hints[floor] = (f'这层的怪抗{ELEMENT_ZH.get(element, element)}',)
 
     plan = ModePlan(MODE_TOWER, candidates=candidates, excluded=excluded, choices=choices)
     for tower in TOWER_ORDER:
@@ -1246,6 +1234,8 @@ class Pools:
     notes: dict = field(default_factory=dict)
     roster: object = None  # 凑数用(剩下的人凑一队)
     options: object = None
+    # 能用的椰果(进阶)轴(每份最新版, 分高的在前; 没开「允许进阶轴」就没有): 矩阵全自动分析拿来先凹分、轮椅轴保底
+    advanced: list = field(default_factory=list)
 
 
 def candidate_pools(entries, roster, mode, options=None):
@@ -1253,7 +1243,11 @@ def candidate_pools(entries, roster, mode, options=None):
     options = options or PlanOptions()
     ranked, _excluded, choices, natives = _prepare(entries, roster, mode, options)
     manual, notes = _manual_choices(options, choices, roster, mode)
-    return Pools(ranked=ranked, natives=natives, manual=manual, notes=notes, roster=roster, options=options)
+    advanced = sorted((candidate for candidate in choices
+                       if candidate.entry.kind == KIND_ADVANCED and not candidate.superseded),
+                      key=_rank_key, reverse=True)
+    return Pools(ranked=ranked, natives=natives, manual=manual, notes=notes, roster=roster, options=options,
+                 advanced=advanced)
 
 
 def wastes_levels(options=None):

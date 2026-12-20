@@ -26,18 +26,19 @@ import cv2
 
 from ok import Box, Logger, WaitFailedException, get_path_relative_to_exe
 from coco_src.endgame.axis_catalog import MODE_WASTES, build_catalog
-from coco_src.endgame.characters import DUAL_MODES, ELEMENT_ZH, ROVER, ROVER_FORM_ZH, member_zh, team_zh
+from coco_src.endgame.characters import ELEMENT_ZH, ROVER, ROVER_FORM_ZH, member_zh, team_zh
 from coco_src.endgame.formation import (
     LEARNED_FOLDER, REF_WIDTH, WASTES_LIST, WASTES_LIST_SCROLL_POINT, WASTES_SCROLLBAR_SPAN,
     WASTES_SCROLLBAR_THUMB_XS, WASTES_SCROLLBAR_TRACK_XS, WASTES_SCROLLBAR_X, HeadLibrary, card_click_point,
-    card_element, list_cards, mode_icon_point, mode_selected_side, no_fatigue, preview_names, read_preview,
-    selected_cards, unknown_cards,
+    card_element, list_cards, no_fatigue, preview_names, read_preview, selected_cards, unknown_cards,
 )
 from coco_src.endgame.last_runs import save_last_run
 from coco_src.endgame.planner import WASTES_HALVES, WASTES_LABELS, WASTES_LOWER, WASTES_UPPER, plan_wastes, team_element
 from coco_src.endgame.roster import load_roster
 from coco_src.endgame.settings import load_settings, mode_style, plan_options, style_label
-from coco_src.endgame.team_code import build_overrides, ensure_local_copy, note_program_f_press, use_team_code
+from coco_src.endgame.team_code import (
+    build_overrides, ensure_local_copy, note_program_f_press, put_opener_on_field, use_team_code,
+)
 from coco_src.endgame.wastes_run import (
     CARRY_POINT, CLOSE_POINT, LEVEL_RE, MAP_DOWN, MAP_UP, MODE_BUTTON, MODE_TABS, NAME_BELOW, PAGE_DETAIL, PAGE_MAP,
     PAGE_MODES, PAGE_PICKER, PICKER_TITLE_X, PICKER_TRACK, PICKER_TRACK_TOP, START_POINT, TEAM_CIRCLES,
@@ -64,6 +65,7 @@ RESULT_BOX = (0.05, 0.05, 0.95, 0.95)
 RESULT_TEXT = re.compile(r'挑战成功|挑戰成功|挑战失败|挑戰失敗|挑战结束|挑戰結束|本次积分|本次積分|结算|結算|时间耗尽|時間耗盡')
 RETURN_TEXT = re.compile(r'^\s*(返回|确认|確認|确定|確定|返回海墟|返回海域|返回地图|离开|離開)\s*$')
 DESTRUCTIVE_TEXT = re.compile(r'重置|清空|清除|放弃|放棄')
+WORSE_TEXT = re.compile(r'低于|低於|不如|少于|少於|较低|較低')
 MAP_WHEEL_POINT = (1280, 720)
 MAP_STEPS = 24  # 找一层最多读几次地图(滚、跳箭头都算)
 MAP_LOST_MAX = 3  # 一层都认不出: 跳出去再跳回这段开头, 最多这么多次
@@ -156,12 +158,21 @@ class WastesTask(WWOneTimeTask, BaseCombatTask):
     page_list_down = TowerTask.page_list_down
     wheel_list = TowerTask.wheel_list
     wheel_at = TowerTask.wheel_at
+    switch_modes = TowerTask.switch_modes
+    switch_mode = TowerTask.switch_mode
     read_mode = TowerTask.read_mode
+    modes_not_set = TowerTask.modes_not_set
     dismiss_arena_details = TowerTask.dismiss_arena_details
     find_start_marker = TowerTask.find_start_marker
     handle_overwrite_dialog = TowerTask.handle_overwrite_dialog
     handle_result_dialogs = TowerTask.handle_result_dialogs
     leave_arena = TowerTask.leave_arena
+    fight_over = TowerTask.fight_over  # 结算页的「挑战结束」也在深塔看的那个框里
+    _over_checked = 0.0
+
+    def keep_new_record(self, text):
+        """海墟问不问覆盖、框长什么样还没见过: 字上说这次更差才不覆盖(深塔是数印记)。"""
+        return not WORSE_TEXT.search(text)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -578,32 +589,19 @@ class WastesTask(WWOneTimeTask, BaseCombatTask):
         return False
 
     def set_modes_for(self, half, pick):
-        """双模态角色切到轴要的模态: ✦ 打开「共鸣模态临时切换」, 点这队的页签, 再和深塔一样点另一个模态图标。"""
-        modes = pick.entry.char_modes or {}
-        wanted = [(slot, name, modes[name]) for slot, name in enumerate(pick.order) if name in modes]
-        if not wanted:
+        """双模态角色切到这支队用的模态: ✦ 打开「共鸣模态临时切换」, 点这队的页签, 再和深塔一样切(switch_modes)。"""
+        if not pick.entry.play_modes:
             return True, ''
         self.click_ref(*MODE_BUTTON, after_sleep=1.2)
         if self.wait_kind((PAGE_MODES,), time_out=4) != PAGE_MODES:
-            return False, '没打开共鸣模态切换面板'
+            return self.modes_not_set(pick.entry, pick.order, '没打开共鸣模态切换面板')
         try:
             self.click_ref(*MODE_TABS[half], after_sleep=1.0)
-            for slot, name, mode in wanted:
-                for attempt in range(3):
-                    current = self.read_mode(slot, DUAL_MODES.get(name, (mode,)))
-                    if current == mode:
-                        self.log_info(f'{WASTES_LABELS[half]} {member_zh(name)}用{mode}模态')
-                        break
-                    side = mode_selected_side(self.next_frame(), slot)
-                    target = 1 - side if side is not None else attempt % 2
-                    self.click_ref(*mode_icon_point(slot, target), after_sleep=1.0)
-                else:
-                    return False, f'{member_zh(name)}没切到{mode}模态'
+            return self.switch_modes(pick.entry, pick.order, label=f'{WASTES_LABELS[half]} ')
         finally:
             self.send_key('esc', after_sleep=1.2)
             if self.read_page().kind == PAGE_MODES:
                 self.send_key('esc', after_sleep=1.2)
-        return True, ''
 
     # ---------------- 信物 ----------------
 
@@ -770,8 +768,9 @@ class WastesTask(WWOneTimeTask, BaseCombatTask):
                 loaded = tuple(char.__class__.__name__ for char in self.chars if char is not None)
                 self.log_info(f'{job.label} 第 {fought} 段开打: ' + ', '.join(loaded))
                 if walked:
+                    put_opener_on_field(self)  # 站场的不是 1 号位(轴的起手)就先切回来(上游 v2.0.4)
                     self.send_key('f')
-                    self.lock_enemy(wait=0.3)  # 开打先锁一下: 不锁的话第一轮轴常常打在空气上
+                    self.lock_first_target()  # 开打前锁怪(上游 v2.0.4 新补锁机制): 不锁的话第一轮轴常常打在空气上
                 # 持宏队伍从启动轴第一格开始: 按了 F(walked)就等够「F 之后等待(秒)」再开打(跟手动一样), 没按 F 不用等
                 note_program_f_press(self, pressed=walked)
                 self.force_abyss_combat()

@@ -26,7 +26,7 @@ from coco_src.char.CustomCharLoader import (
 from coco_src.endgame.characters import (
     DUAL_MODES, ROVER, ROVER_FORM_BY_TEAMMATE, ROVER_FORM_WORDS, ROVER_FORM_ZH, ROVER_FORMS, char_info,
     class_from_display,
-    match_member, short_names,
+    match_member, short_names, team_modes,
 )
 
 logger = Logger.get_logger(__name__)
@@ -141,7 +141,7 @@ class AxisEntry:
     chain_samples: dict = field(default_factory=dict)  # 作者样本/推荐: 不够只扣分提示
     positions: tuple = ()  # 号位 1/2/3, 可能只认出前几个
     rover_form: Elements | None = None  # 队里有漂泊者时用哪个形态(雷主/风主…); None = 没漂泊者或没认出
-    char_modes: dict = field(default_factory=dict)  # 双模态角色用哪个模态 {类名: '电磁'}; 没写的不切
+    char_modes: dict = field(default_factory=dict)  # 说明里写明的模态 {类名: '电磁'}; 打的时候用 play_modes
     filename: str = ''
     timestamp: int = 0
     code: dict | None = None  # 工坊索引里的原条目, 下载用
@@ -173,6 +173,12 @@ class AxisEntry:
     @property
     def runs_custom_code(self):
         return self.source in (SOURCE_WORKSHOP, SOURCE_LOCAL)
+
+    @property
+    def play_modes(self):
+        """打的时候双模态角色各用哪个模态 {类名: 模态}: 写明的(char_modes)照写的, 没写的按队友定
+        (characters.MODE_RULES); 定不下来的不在里面(编队时不切)。"""
+        return team_modes(self.members, self.char_modes, self.rover_form)
 
     def identity(self):
         """同一份代码的身份: 队伍 + 包名 + 作者 + 版本。包名本地是「Buling, Hsin, Suisui」, 导出到工坊变成
@@ -247,12 +253,22 @@ def parse_rover_form(name, description, members):
     return None
 
 
+# 这两个人的模态名在说明里只会是在说模态(「电磁心一号位」「震谐爱弥斯」), 见到就算。别人的(霜渐、声骸、聚爆、集谐)
+# 也是异常效应、声骸装备的叫法, 连着「模态」写的(「共鸣模态·霜渐」「集谐模态」)才算
+_MODE_WORD_ENOUGH = ('Hsin', 'Aemeath')
+
+
 def parse_char_modes(name, description, members):
-    """队里双模态角色(心、爱弥斯)用哪个模态: 名字和说明里最早出现的那个模态名; 都没写的不放进结果(编队时不切)。"""
+    """队里双模态角色用哪个模态: 名字和说明里最早出现的那个模态名; 都没写的不放进结果(打的时候按队友定)。"""
     text = '\n'.join((str(name or ''), str(description or '')))
     result = {}
     for member in members:
-        found = [(text.find(word), word) for word in DUAL_MODES.get(member, ()) if word in text]
+        found = []
+        for word in DUAL_MODES.get(member, ()):
+            pattern = word if member in _MODE_WORD_ENOUGH else rf'模态\s*[·・•:：]?\s*{word}|{word}\s*模态'
+            match = re.search(pattern, text)
+            if match:
+                found.append((match.start(), word))
         if found:
             result[member] = min(found)[1]
     return result

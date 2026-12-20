@@ -53,9 +53,9 @@ _SIMPLIFIED = str.maketrans({
 })
 _DOT_RE = re.compile(r'(?<=[一-鿿])[·•・‧.．](?=[一-鿿])')
 _BRACKETS = re.compile(r'[【】\[\]「」『』〔〕\s]')
-_AMOUNT_RE = re.compile(r'提升(?:至)?(\d{1,3}(?:\.\d{1,2})?)%')
+_AMOUNT_RE = re.compile(r'(?:提升|提高|增加|加深)(?:至)?(\d{1,3}(?:\.\d{1,2})?)%')
 _CAP_RE = re.compile(r'^最(?:多|高)(?:可)?(?:提升)?(?:至)?(\d{1,3}(?:\.\d{1,2})?)%')
-_STACKS_RE = re.compile(r'(?:最大|最多)(?:可)?叠加(\d{1,2})层')
+_STACKS_RE = re.compile(r'(?:最大可?|最多可?|可)叠加(\d{1,2})[层次]')
 _DURATION_RE = re.compile(r'持续\d+(?:\.\d+)?秒')
 
 # (条件, 正则): 一句话里认出条件以后, 这句后面的效果都带着它; 条件那几个字从效果里去掉(别把条件里的「虚湮」当成加虚湮伤害)
@@ -109,6 +109,12 @@ class Card:
         return '; '.join(effect.describe() for effect in self.effects) or '没拆出效果'
 
 
+def signature(card):
+    """卡的效果, 不含原文(OCR 读出来标点、换行会差一点): 卡名每期一样、内容会换(S18 → S20 通用强化从加共鸣解放改成
+    加共鸣技能、异常效应强化从霜渐改成聚爆), 带卡打出来学到的修正只能用在效果一样的卡上。"""
+    return tuple((effect.amount, effect.targets, effect.who, effect.when, effect.kinds) for effect in card.effects)
+
+
 def normalize(text):
     """OCR 读到的说明 -> 好拆的样子: 繁体换简体、去空白和括号、「谐度·偏移」去点、句号分号统一成「。」逗号统一成「，」。"""
     text = str(text or '').translate(_SIMPLIFIED).replace('％', '%')
@@ -145,7 +151,7 @@ def _kinds_of(when, text):
 
 def _targets(head):
     """「提升」前面那段 -> 加哪类伤害。"""
-    anomalies = [name for name in ANOMALIES if name in head]
+    anomalies = ANOMALIES if '异常效应' in head else [name for name in ANOMALIES if name in head]
     if anomalies and '效应' in head:
         return tuple(effect_damage(name) for name in anomalies)
     found = [word for word in RESPONSE_WORDS if re.search(rf'{word}(?!偏移|干涉)', head)]
@@ -164,38 +170,48 @@ def _who(head, when):
     return SELF if when in PER_CHARACTER else TEAM
 
 
+def parse_sentence(sentence, conditions=_CONDITIONS, worth=None):
+    """一句话(normalize 过, 不带句号) -> ([Effect], [认不出的条件])。conditions: 认哪些条件; worth(这一段) = 这种加成折成
+    最终伤害算几成, 不给都算十成(矩阵的卡写的都是「最终提升」, 深塔的干扰还有攻击、暴击伤害这些, 见 tower_buffs)。"""
+    effects, unknown = [], []
+    when, kinds = ALWAYS, ()
+    last = None  # 这句上一条效果(后面的「最多提升至 30%」「最大可叠加 5 层」是说它的), 和它算几成
+    for clause in sentence.split('，'):
+        if not clause:
+            continue
+        for kind, pattern in conditions:
+            match = pattern.search(clause)
+            if match:
+                when, kinds = kind, _kinds_of(kind, match[0])
+                clause = clause[:match.start()] + clause[match.end():]
+                break
+        cap = _CAP_RE.search(clause)
+        if cap and last is not None:
+            effects[last[0]] = _with_amount(effects[last[0]], float(cap[1]) / 100 * last[1] * STACK_FILL)
+            continue
+        stacks = _STACKS_RE.search(clause)
+        if stacks and last is not None:
+            effects[last[0]] = _with_amount(effects[last[0]], effects[last[0]].amount * int(stacks[1]) * STACK_FILL)
+            continue
+        amount = _AMOUNT_RE.search(clause)
+        if amount is None:
+            if _OTHER_CONDITION.search(clause) and not _DURATION_RE.search(clause) and '清空' not in clause:
+                when, kinds = UNKNOWN, ()
+                unknown.append(clause)
+            continue
+        head, share = clause[:amount.start()], 1.0 if worth is None else worth(clause)
+        effects.append(Effect(float(amount[1]) / 100 * share, _targets(head), _who(head, when), when, kinds, clause))
+        last = len(effects) - 1, share
+    return effects, unknown
+
+
 def parse_card(title, text):
     """卡名 + 说明 -> Card。"""
     effects, unknown = [], []
     for sentence in normalize(text).split('。'):
-        when, kinds = ALWAYS, ()
-        last = None  # 这句上一条效果(后面的「最多提升至 30%」「最大可叠加 5 层」是说它的)
-        for clause in sentence.split('，'):
-            if not clause:
-                continue
-            for kind, pattern in _CONDITIONS:
-                match = pattern.search(clause)
-                if match:
-                    when, kinds = kind, _kinds_of(kind, match[0])
-                    clause = clause[:match.start()] + clause[match.end():]
-                    break
-            cap = _CAP_RE.search(clause)
-            if cap and last is not None:
-                effects[last] = _with_amount(effects[last], float(cap[1]) / 100 * STACK_FILL)
-                continue
-            stacks = _STACKS_RE.search(clause)
-            if stacks and last is not None:
-                effects[last] = _with_amount(effects[last], effects[last].amount * int(stacks[1]) * STACK_FILL)
-                continue
-            amount = _AMOUNT_RE.search(clause)
-            if amount is None:
-                if _OTHER_CONDITION.search(clause) and not _DURATION_RE.search(clause) and '清空' not in clause:
-                    when, kinds = UNKNOWN, ()
-                    unknown.append(clause)
-                continue
-            head = clause[:amount.start()]
-            effects.append(Effect(float(amount[1]) / 100, _targets(head), _who(head, when), when, kinds, clause))
-            last = len(effects) - 1
+        found, missed = parse_sentence(sentence)
+        effects += found
+        unknown += missed
     return Card(str(title or ''), tuple(effects), tuple(unknown))
 
 

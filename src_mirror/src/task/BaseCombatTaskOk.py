@@ -17,6 +17,15 @@ from coco_src.task.BaseWWTask import isolate_white_text_to_black, isolate_dim_te
 logger = Logger.get_logger(__name__)
 cd_regex = re.compile(r'\d{1,2}\.\d')
 
+# 深塔、矩阵、海墟打着打着没锁到怪: 隔这么久点一下中键 (上游 v2.0.4)
+RELOCK_INTERVAL = 0.5
+# 程序自己开打时先锁怪: 没锁上隔这么久再点, 最多等这么久(怪刷出来的一瞬间锁不上), 还锁不上照样开打
+FIRST_LOCK_INTERVAL = 0.3
+FIRST_LOCK_TIME_OUT = 1.0
+# 自动打本, 宏跑着的时候: 这么久没见到队伍 HUD 了, 按键前看一眼是不是已经出结算页; 最快隔 FIGHT_OVER_INTERVAL 看一次(秒)
+HUD_GONE_LOOK = 2.0
+FIGHT_OVER_INTERVAL = 1.0
+
 
 class NotInCombatException(Exception):
     """未处于战斗状态异常。"""
@@ -64,6 +73,8 @@ class BaseCombatTaskOk(CombatCheck):
     )
     hot_key_verified = False  # 热键是否已验证
     freeze_durations = []  # 记录冻结/卡肉的持续时间
+    # 自动打本: 这一局已经见过结算页了(stop_at_result 记, force_abyss_combat、combat_end 清)
+    _result_seen = False
 
     def __init__(self, *args, **kwargs):
         """初始化战斗任务。
@@ -81,6 +92,8 @@ class BaseCombatTaskOk(CombatCheck):
         self._abyss_combat_active = False
         self._abyss_timer_checked_at = 0
         self._abyss_timer_value = None
+        self._relock_at = 0.0  # 上一次补锁的时刻(keep_target_locked)
+        self._over_looked = 0.0  # 上一次在宏按键前看打完没有的时刻(stop_after_fight)
 
         self.char_texts = ['char_1_text', 'char_2_text', 'char_3_text']
         self.add_text_fix({'Ｅ': 'e'})
@@ -410,12 +423,14 @@ class BaseCombatTaskOk(CombatCheck):
 
     def do_check_in_combat(self, target):
         if time.monotonic() < self._abyss_force_combat_until:
+            self.keep_target_locked()
             return True
         # A lost lock-on during an Abyss phase is not the end of the challenge.
         # Require actual timer OCR instead of trusting white HUD pixels.
         if getattr(self, '_abyss_combat_active', False) and self.in_team()[0]:
             remaining = self.get_abyss_remaining_time()
             if remaining is not None and remaining > 0:
+                self.keep_target_locked()
                 return self.scene.set_in_combat()
         return super().do_check_in_combat(target)
 
@@ -423,6 +438,32 @@ class BaseCombatTaskOk(CombatCheck):
         now = time.monotonic()
         if not force and now - getattr(self, '_abyss_timer_checked_at', 0) < 0.4:
             return self._abyss_timer_value
+
+    def keep_target_locked(self):
+        """深塔、矩阵、海墟: 计时在走就不判脱战, 没锁到怪也接着打(上面 do_check_in_combat), 锁定丢了在这里补:
+        点一下中键, 不等它锁上。宏跑着的时候框架不判脱战, 也就不补, 每段宏之间补一次(跟别的地方自动战斗一样)。"""
+        if time.monotonic() - self._relock_at < RELOCK_INTERVAL or self.in_liberation:
+            return
+        if not self.config.get('Auto Target', True):
+            return
+        char = self.get_current_char()
+        if char is not None and char.skip_combat_check():
+            return  # 这会儿锁不了怪(守岸人飞着、莉莉睡着……)
+        if not self.has_target() and self.in_team()[0]:
+            self._relock_at = time.monotonic()
+            self.middle_click()
+
+    def lock_first_target(self):
+        """程序自己开打(深塔、矩阵、海墟): force_abyss_combat 以后、出招以前先点中键锁怪, 跟手动按 F 一样
+        (AutoCombatTask.start_combat_by_key)。不先锁, 持宏队伍整段启动轴都是对着镜头方向打(12-17 用户看出来的)。返回锁没锁上。"""
+        started, clicked = time.monotonic(), 0.0
+        while not (locked := self.has_target()) and time.monotonic() - started < FIRST_LOCK_TIME_OUT:
+            if time.monotonic() - clicked >= FIRST_LOCK_INTERVAL:
+                clicked = time.monotonic()
+                self.middle_click()
+            super().next_frame()  # 不顺带查换没换队: 队伍刚认过, 这里抛出去没人接
+        self.log_info(f'开打前锁怪: {"锁上了" if locked else "没锁上, 照样开打"}({time.monotonic() - started:.1f}s)')
+        return locked
         self._abyss_timer_checked_at = now
         box = self.box_of_screen_scaled(3840, 2160, 1820, 266, 2100, 340,
                                         name='abyss_remaining_time', hcenter=True)
@@ -472,6 +513,7 @@ class BaseCombatTaskOk(CombatCheck):
         return self.force_abyss_combat(started_at=last_seen)
 
     def force_abyss_combat(self, started_at=None):
+        self._result_seen = False
         self._in_combat = True
         self._abyss_combat_active = True
         self._abyss_force_combat_until = (time.monotonic() if started_at is None else started_at) + 5
@@ -1042,10 +1084,21 @@ class BaseCombatTaskOk(CombatCheck):
         """战斗结束时调用的清理方法。"""
         current_char = self.get_current_char(raise_exception=False)
         if current_char:
-            current_char.on_combat_end(self.chars)
+            if self.at_result():
+                logger.info(f'结算页上了, 不做 {current_char} 收尾的切人')
+            else:
+                current_char.on_combat_end(self.chars)
         for char in self.chars:
             if char:
                 char.reset_state()
+        self._result_seen = False
+
+    def at_result(self):
+        """自动打本(任务写了 fight_over)这一局打完、已经在结算页上了: 见过结算页(stop_at_result), 或者队伍 HUD 不在了。
+        这时角色收尾的切人(on_combat_end)不做: 结算页上没人可切, 切人那几步只会干等到超时(12-17 深塔爱弥斯 6 秒)。"""
+        if getattr(self, 'fight_over', None) is None:
+            return False
+        return self._result_seen or not self.in_team()[0]
 
     def switch_healer(self):
         if self.switch_healer_enabled():
@@ -1080,6 +1133,48 @@ class BaseCombatTaskOk(CombatCheck):
             self.next_frame()
             if not self.in_combat():
                 self.raise_not_in_combat('sleep check not in combat')
+
+    def click(self, *args, **kwargs):
+        self.stop_after_fight()
+        return super().click(*args, **kwargs)
+
+    def send_key(self, *args, **kwargs):
+        self.stop_after_fight()
+        return super().send_key(*args, **kwargs)
+
+    def sleep(self, timeout):
+        if self._result_seen:
+            self.stop_after_fight()  # 结算页上了, 角色代码接住脱战还在等: 不陪它等
+        return super().sleep(timeout)
+
+    def stop_after_fight(self):
+        """自动打本(任务写了 fight_over): 宏按键前、等大招演完的时候(BaseChar.click_liberation)看一眼打完没有,
+        出结算页了就按脱战停手。这两种时候框架都不判脱战: 工坊下载的轴大多没有自己的看门狗(有的也是照几十秒前的旧画面看的),
+        会在结算页上一直按(12-17 深塔实机 26 秒~3 分钟); 大招打死 Boss 的那一下, 等大招演完要等满 7 秒才算(12-17 爱弥斯)。
+        按住的键由 BaseChar.perform 松开。见过结算页以后再按键、再等(sleep)就直接停, 不用再看。"""
+        if self._result_seen:
+            if not self.in_team()[0]:
+                raise NotInCombatException('结算页上了, 宏停手')
+            self._result_seen = False  # 队伍 HUD 又出来了: 刚才看错了, 接着打
+        over = getattr(self, 'fight_over', None)
+        if over is None or not (self._abyss_combat_active and (self.skip_combat_check or self.in_liberation)):
+            return
+        now = time.time()
+        if now - self.team_hud[0] < HUD_GONE_LOOK or now - self._over_looked < FIGHT_OVER_INTERVAL:
+            return
+        self._over_looked = now
+        self.executor.next_frame()  # 宏连按的时候不截图, 手上的是旧的
+        if not self.in_team()[0] and over():
+            self.stop_at_result('结算页出来了, 宏停手')
+
+    def stop_at_result(self, message):
+        """自动打本: 结算页出来了, 按脱战交回任务的 combat_loop。不走 raise_not_in_combat: 那里先等 2 秒复活框, 结算页上不会有。
+        记下见过结算页: 角色代码接住了脱战还接着按键、等待的(12-17 绯雪离场失败, 转去按数字键直接切人, 在结算页上又耗了 8 秒),
+        再按、再等就直接停(stop_after_fight), 收尾的切人也不做(combat_end); 这一局收完尾或者下一局开打(force_abyss_combat)才清掉。"""
+        logger.info(message)
+        self.reset_to_false(reason=message)
+        self._result_seen = True
+        raise NotInCombatException(message)
 
     def check_combat(self):
         """检查当前是否处于战斗状态, 如果不是则抛出异常。"""

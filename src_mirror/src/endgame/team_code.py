@@ -10,6 +10,7 @@
 认人时按它加载。configs/custom_teams 一个文件都不碰, 任务结束清掉覆盖就恢复, 中途崩了也不会留下换过去的状态,
 角色代码页显示的也还是原来那份。
 """
+import hashlib
 import time
 from contextlib import contextmanager
 from dataclasses import replace
@@ -77,6 +78,29 @@ def ensure_local_copy(entry):
     folder = get_variant_root(entry.members) / variant_id
     logger.info(f'endgame: {entry.filename} -> {folder} ({"added" if added else "already stored"})')
     return replace(entry, local_folder=str(folder), is_live=False, variant_id=variant_id)
+
+
+def code_tag(entry):
+    """这份轴打的时候实际跑的代码的指纹(10 位摘要), 出分模型拿它分「换没换过代码」(matrix_model.code_weight):
+    几个人各自加载的角色代码(队伍目录或存档里的 <类名>.py, 没有就是内置的)连起来取摘要, 内置标准队就是几个人的内置代码。
+    共用的模块(MacroKit 之类)不算。还没下到本地的、找不到的、读不了的: ''(不知道, 不分)。"""
+    status = code_status(entry)
+    if status in (CODE_DOWNLOAD, CODE_MISSING):
+        return ''
+    try:
+        from coco_src.char.CharFactory import char_dict
+        from coco_src.char.CustomCharLoader import read_builtin_char_code
+        classes = {info['cls'].__name__: info['cls'] for info in char_dict.values()}
+        digest = hashlib.md5()
+        for name in sorted(entry.members):
+            path = Path(entry.local_folder) / f'{name}.py' if status != CODE_BUILTIN else None
+            text = path.read_text(encoding='utf-8') if path is not None and path.is_file() \
+                else read_builtin_char_code(classes[name])
+            digest.update(f'{name}\n{text.replace(chr(13) + chr(10), chr(10))}\n'.encode('utf-8'))
+    except Exception as e:  # noqa: BLE001 算不出来就当不知道
+        logger.warning(f'endgame: code tag of {entry.team_key} failed: {e}')
+        return ''
+    return digest.hexdigest()[:10]
 
 
 def override_for(entry):
@@ -153,3 +177,35 @@ def _wait_after_f(task, delay):
         if left <= 0:
             return
         sleep(left)
+
+
+OPENER_PRESSES = 3  # 切回 1 号位最多按几次「1」
+OPENER_POLLS = 5  # 每按一次最多看几回队伍 HUD(每回隔 OPENER_POLL 秒): 切人动画加刚进场的切人冷却, 一秒内换得过来
+OPENER_POLL = 0.2
+
+
+def put_opener_on_field(task):
+    """按 F 开打以前让 1 号位站场。编队时轴的起手排在 1 号位(axis_catalog: 写了号位/开局角色的放第一个),
+    第一次进场站场的就是它; 重开、再次挑战以后站场的是上一把最后在场的人(用户 12-20 说的),
+    启动轴从起手那人的第一招开始, 不切回来整轴都乱。看队伍 HUD 谁在场(in_team), 不是 1 号位就按「1」, 换过来为止。
+    返回 True = 1 号位在场(本来就在或切回来了); HUD 认不出谁在场、切不过来 False(照原样开打)。"""
+    visible, current, _count = task.in_team()
+    if not visible or current <= 0:
+        return bool(visible) and current == 0
+    first = current
+    for press in range(OPENER_PRESSES):
+        task.send_key('1')
+        for _ in range(OPENER_POLLS):
+            task.sleep(OPENER_POLL)
+            next_frame = getattr(task, 'next_frame', None)
+            if next_frame is not None:
+                next_frame()
+            visible, current, _count = task.in_team()
+            if visible and current == 0:
+                logger.info(f'开打前站场的是 {first + 1} 号位, 切回 1 号位(按了 {press + 1} 次「1」)')
+                for char in getattr(task, 'chars', None) or ():
+                    if char is not None:
+                        char.is_current_char = char.index == 0
+                return True
+    logger.info(f'开打前站场的是 {first + 1} 号位, 按了 {OPENER_PRESSES} 次「1」没切回 1 号位, 照这样开打')
+    return False
