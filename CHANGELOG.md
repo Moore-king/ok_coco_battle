@@ -1,5 +1,27 @@
 # CHANGELOG
 
+## 2.3.0（2026-12-21，同步上游 coco-ww v2.0.6，维护者指示）
+
+同步上游 coco-ww v2.0.4→v2.0.6（全部集中在冥歌海墟）：
+
+- 8 个引擎文件更新（镜像=旧上游零插件适配，直接取新版并改写 `coco_src.*`）：
+  endgame/planner、settings、wastes_run、wastes_tokens；task/MatrixTask、TowerTask；
+- 2 个新引擎模块：endgame/wastes_model.py（怪物/信物建模）、task/arena_common.py
+  （共享走位/重试/F 核验/倒下看护）；
+- **WastesTask.py 取上游整版**：上游 v2.0.6 已原生实现并实机验证（12-21 无尽湍渊 4/4 全过）
+  走漩涡换下半、场内没打成 esc「返回海墟」重打（最多 3 次）、按 F 核验、结算页防误记——
+  镜像 12-12 自研的 walk_to_challenge/锁敌绕圈/结算按钮坐标逻辑**退役删除**（见 docs/），
+  含可选 YOLO 开战点模型（assets/wastes_model/wastes.onnx）支持一并移除；
+- CustomCharLoader.py：补回 2026-12-21 宿主加密形态补丁（read_builtin_char_code 容器回退），
+  修复镜像与 OKWW 内置副本不一致（§13b「逐文件一致」）；
+- 验证：9 文件反向改写与上游逐字节一致；生产布局运行时冒烟（镜像优先/宿主兜底、
+  9 模块导入、WastesTask MRO=StartCheck/FallenWatch mixin）全过。
+
+## 2.2.0（追溯记录，2026-12-20 提交 91ca5c5）
+
+同步上游 coco-ww v2.0.4 引擎（三方合并，基线锁定）：base-lock、结算页自动停、镜像新增
+matrix_affixes/matrix_cards/wastes_tokens 等模块。
+
 ## 2.1.0（待审核，未发布）
 
 同步上游 coco-ww v2.0.3 的引擎能力（只补缺口、不覆盖：镜像 12-12 实机改进全部保留）：

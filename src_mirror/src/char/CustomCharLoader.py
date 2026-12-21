@@ -933,7 +933,17 @@ def read_builtin_char_code(char_cls):
     path = inspect.getsourcefile(char_cls)
     if not path:
         raise RuntimeError(f"Cannot find source file for {char_cls.__name__}")
-    code = Path(path).read_text(encoding="utf-8")
+    try:
+        code = Path(path).read_text(encoding="utf-8")
+    except OSError as e:
+        # 加密发行包（2026-12-21 同族修复，与 coco 对齐）：内置角色源码在
+        # okww.enc 容器里，磁盘上没有该文件——经 _enc_boot.read_source_any
+        # 读解密源码文本；明文形态文件在盘，走原路径。
+        try:
+            import _enc_boot
+        except ImportError:
+            raise e
+        code = _enc_boot.read_source_any(path)
     _builtin_code_cache[char_cls] = code
     return code
 
