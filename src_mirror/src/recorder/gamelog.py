@@ -511,6 +511,39 @@ def capture(run_path, wall0, wall1, log_dir=None, busy=None):
     return path
 
 
+class LiveLog:
+    """边打边读(悬浮按键框用): 从现在写到的地方往后读。游戏 0.2 秒写一次。"""
+
+    def __init__(self, folder, wall0):
+        path = os.path.join(folder, LOG_NAME)
+        self._parser = _Parser(wall0, clock_shift(path))
+        self._file = _open_shared(path)
+        self._mode = log_format(self._file.read(64))
+        # 往回多读一点: 开局那一下可能已经写进去了
+        self._file.seek(max(0, self._file.seek(0, os.SEEK_END) - (1 << 16)))
+        self._carry = b''
+
+    def read(self):
+        """新写出来的事件, 和日志写到了哪一刻(相对开局秒); 没有新内容时后一个是 None。"""
+        chunk = self._file.read()
+        if not chunk and os.fstat(self._file.fileno()).st_size < self._file.tell():
+            # 满 20MB 时游戏抄走一份备份, 把这份原地清空从头写
+            self._file.seek(0)
+            self._carry = b''
+            chunk = self._file.read()
+        if self._mode == 'xor':
+            chunk = chunk.translate(_XOR)
+        data = self._carry + chunk
+        cut = data.rfind(b'\n') + 1
+        data, self._carry = data[:cut], data[cut:]
+        lines, known = [], len(self._parser.events)
+        _scan(data, b'', b'\xff', lines)
+        for stamp, text in lines:
+            self._parser.feed(stamp, text)
+        stamps = _LINE_STAMP.findall(data)
+        return self._parser.events[known:], self._parser._t(stamps[-1].decode('ascii')) if stamps else None
+
+
 # ---------- 复盘页用 ----------
 
 def map_slots(events, actors, presses, field_slot=None, names=None):

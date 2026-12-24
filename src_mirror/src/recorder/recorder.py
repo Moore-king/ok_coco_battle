@@ -497,6 +497,7 @@ class Recorder:
             'plumb': src_root + 'combat' + os.sep,
             'scene': src_root + 'scene' + os.sep,
             'plugin': _norm(os.path.dirname(__file__)) + os.sep,
+            'keybar': src_root + 'keybar' + os.sep,
             'stdlib': _norm(os.path.dirname(os.__file__)) + os.sep,
         }
 
@@ -508,8 +509,8 @@ class Recorder:
             return 'skip'
         path = _norm(filename)
         paths = self._paths
-        if path.startswith(paths['plugin']):
-            return 'skip'
+        if path.startswith((paths['plugin'], paths['keybar'])):
+            return 'skip'  # 记录器自己和悬浮按键框套在外面的那一层
         if path.startswith(paths['ok']):
             return 'ok'
         if path.startswith(paths['char']):
@@ -631,13 +632,15 @@ class Recorder:
     def _begin(self, run, header):
         self._ensure_writer()
         self.queue.put((_START, run, header))
-        self.idle_sink = None
         try:
-            self.sink = self._new_sink(run)
+            sink = self._new_sink(run)
         except Exception as e:
-            self.sink = None
+            sink = None
             self._log_error('跑轴记录: 这局不存画面', e)
-        self.run = run
+        with self._end_lock:  # 和 end_run 收上一局在同一把锁里换, 不会把这局刚建的画面收走
+            self.idle_sink = None
+            self.sink = sink
+            self.run = run
 
     def end_run(self, reason):
         # 执行器线程、手打的采集线程、写盘线程的看门狗都可能来收尾, 只让一个收
@@ -646,6 +649,10 @@ class Recorder:
             if run is None:
                 return
             self.run = None
+            # 画面跟这局一起收(锁外再拿的话, 别的线程这时开了下一局, 收走的就是下一局的)
+            sink = self.sink if self.sink is not None and self.sink.run is run else None
+            if sink is not None:
+                self.sink = None
         t = time.perf_counter()
         stats = None
         if run.manual:
@@ -654,9 +661,7 @@ class Recorder:
             except Exception as e:
                 self._log_error('跑轴记录: 手打收尾出错', e)
         self.queue.put((_END, run, t, str(reason), run.field_seen, stats))
-        sink = self.sink
         if sink is not None:
-            self.sink = None
             sink.ended = True
             if sink.ring:
                 self.idle_sink, self.idle_sink_until = sink, time.monotonic() + RING_IDLE_KEEP

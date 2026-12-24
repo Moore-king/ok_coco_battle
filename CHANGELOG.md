@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## 2.4.0（2026-12-24，同步上游 coco-ww v2.0.6→v2.0.10 + 适配 OKWW-GB v4.0.1）
+
+同步上游 coco-ww v2.0.8~v2.0.10 的引擎能力（20 个上游提交，镜像更新 29 个文件 + 新增
+`src_mirror/src/char/builtin_code_history.json`；`globals.py` 保留群友 onnx 回退不改）：
+
+- 角色：新增安娜（`char/Anna.py` 经宿主兜底加载宿主 Anna；CharFactory/endgame 登记安娜）；
+  Hiyuki/Lucilla/Qingxiao/Suisui 大幅更新（穗穗声骸、归刃/识人等）；CustomCharLoader
+  同步内置代码历史（`builtin_code_history.json`，认旧内置副本）；群友改动（globals onnx
+  优先回退、OnnxYolo8Detect DirectML 兼容、103 个宿主持有文件）全部保留；
+- 战斗/识别：CharFactory 防切人灰头像误认（DOUBT_SCORE）；BaseCombatTask 挂
+  `_drop_doubted_chars`；AxisWatch 前台 F 判定；MacroKit/BaseWWTask 书本扫描改点滚动条；
+- 打本：Tower/Matrix/Wastes/planner/endgame 系列同步 v2.0.10 增量（深塔/矩阵模型、
+  海墟信物/模型、队伍代码、矩阵卡等）；
+- 刷 4C（镜像内）：FarmEchoTask 上游改按 Boss 名字选（BossBook），并保留插件自有
+  `click_solo_challenge` 兼容工坊旧队伍代码；修复「排在列表后面的 Boss 找不到」；
+- 宿主适配/冲突排查：插件 manifest 仍只注册深塔/矩阵/海墟 3 个任务；宿主自带
+  自动战斗/刷 4C 任务不被插件覆盖、插件 HomeTab 的对应页签在宿主环境自动隐藏
+  （不重复注册同名任务）；OKWW-GB v4.0.1 宿主下 15 个引擎模块 + 4 个页签导入冒烟全过。
+
 ## 2.3.0（2026-12-21，同步上游 coco-ww v2.0.6，维护者指示）
 
 同步上游 coco-ww v2.0.4→v2.0.6（全部集中在冥歌海墟）：

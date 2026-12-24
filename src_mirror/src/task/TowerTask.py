@@ -76,6 +76,8 @@ TOWER_LABEL_BOX = (0.10, 0.06, 0.90, 0.16)  # 选塔页三座塔的名字
 TOWER_FALLBACK_X = {TOWER_LEFT: 0.232, TOWER_MIDDLE: 0.5, TOWER_RIGHT: 0.768}
 TOWER_CLICK_Y = 0.5  # 点塔身(名字正下方)
 TOWER_COUNT_BOX = (0.20, 0.57, 0.95, 0.65)  # 塔身旁的「12/12」
+TOWER_COUNT_OFFSET = 0.07  # 「12/12」左边在塔名中心往右这么多(画面宽的比例)
+TOWER_COUNT_MAX_OFF = 0.1  # 离那儿再远就不是这座塔的(三座塔隔约 0.27 宽): 本塔的没读出来, 不拿隔壁塔的数
 FLOOR_CLICK_X = 0.13
 FLOOR_ROW_YS = {1: 0.213, 2: 0.356, 3: 0.497, 4: 0.639}
 PANEL_BOX = (0.40, 0.13, 0.95, 0.82)  # 层列表右边: 深境干扰、挑战目标、挑战对象(怪)
@@ -623,9 +625,16 @@ class TowerTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         label = next((text for text in labels if TOWER_WORDS[tower] in text.name), None)
         if label is None or not counts:
             return False
-        # 数字在塔身右边, 归给左边最近的塔名
+        # 数字在塔身右边, 归给左边最近的塔名; 离得太远的是隔壁塔的(本塔的没读出来): 当没满
         center = label.x + label.width / 2
-        count = min(counts, key=lambda text: abs((text.x - center) - 0.07 * self.width))
+
+        def off(text):
+            return abs((text.x - center) - TOWER_COUNT_OFFSET * self.width)
+
+        count = min(counts, key=off)
+        if off(count) > TOWER_COUNT_MAX_OFF * self.width:
+            self.log_info(f'{TOWER_LABELS[tower]} 旁边没读到印记数, 当没满')
+            return False
         match = COUNT_TEXT.search(count.name)
         got, total = int(match[1]), int(match[2])
         self.log_info(f'{TOWER_LABELS[tower]} 印记 {got}/{total}')
@@ -1241,7 +1250,10 @@ class TowerTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         self.after_result(job)
 
     def leave_arena(self):
-        """场内 esc 出菜单, 点「返回」(清掉这次进度、结束挑战), 有确认框就确认。没找到「返回」就关掉菜单, 返回 False。"""
+        """场内 esc 出菜单, 点「返回」(清掉这次进度、结束挑战), 有确认框就确认。没找到「返回」就关掉菜单, 返回 False。
+        按 esc 前先记成脱战: 菜单挡住队伍 HUD, 还记着在打的话, 按键后的等待(sleep_check)会当脱战抛出来、任务直接停
+        (12-20 矩阵重开实机撞过, 见 MatrixTask.pause_combat_checks)。"""
+        self.reset_to_false(reason='tower pause menu: leave')
         self.send_key('esc', after_sleep=1.5)
         button = self.wait_ocr(*PAUSE_MENU_BOX, match=EXIT_TEXT, time_out=4, name='tower_pause_return')
         if not button:

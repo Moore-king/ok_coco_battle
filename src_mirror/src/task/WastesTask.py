@@ -99,6 +99,15 @@ def exit_button(texts):
     return max(buttons, key=lambda item: item.y) if buttons else None
 
 
+def merge_cards(selected, listed):
+    """这屏的卡 [(列 x, 头像顶 y)]: 选中(金框)的 + 列表里数出来的。金框那张 list_cards 也可能数到, 同一列上下差不到 40
+    算同一张(同 formation.scan_cards), 不重复, 不然按张数取前几张会少护住人。从上到下、从左到右排。"""
+    cards = list(selected) + [(column_x, top) for column_x, top in listed
+                              if not any(column_x == other_x and abs(top - other_top) < 40
+                                         for other_x, other_top in selected)]
+    return sorted(cards, key=lambda item: (round(item[1] / 40), item[0]))
+
+
 class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     CONFIG_REHEARSAL = '只编队不开打'
     CONFIG_SKIP_MAXED = '满分的层跳过'
@@ -606,8 +615,7 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         self.log_info(f'列表里认不出{member_zh(target)}, 挨个点认不出的卡看看(可能穿了新皮肤)')
         self.scroll_list_to_top()
         frame = self.next_frame()
-        grid = sorted(list_cards(frame, self.list_layout) + selected_cards(frame, self.list_layout),
-                      key=lambda item: (round(item[1] / 40), item[0]))
+        grid = merge_cards(selected_cards(frame, self.list_layout), list_cards(frame, self.list_layout))
         protected = {(column_x, round(top / 40)) for column_x, top in
                      grid[:sum(1 for name in current if name is not None) + len(self.other_team)]}
         tried = 0
@@ -914,7 +922,10 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     def leave_arena(self):
         """还在场内(没打成): esc 弹「退出确认」, 点「返回海墟」(清空这次的进度、结束挑战; 「重新挑战」不点)。
         刚进场按的 esc 游戏不理(12-21 实机): 没弹框、右边队伍还看得见(框开着时看不见)就再按, 最多 EXIT_PRESSES 次。
-        弹了别的(或这个框读不出字)关掉, 返回 False(12-21 以前照深塔找「返回」认不出这个框, 关了以后回不到地图)。"""
+        弹了别的(或这个框读不出字)关掉, 返回 False(12-21 以前照深塔找「返回」认不出这个框, 关了以后回不到地图)。
+        按 esc 前先记成脱战: 框挡住队伍 HUD, 还记着在打的话, 按键后的等待(sleep_check)会当脱战抛出来、任务直接停
+        (12-20 矩阵重开实机撞过, 见 MatrixTask.pause_combat_checks)。"""
+        self.reset_to_false(reason='wastes exit dialog: leave')
         for _ in range(EXIT_PRESSES):
             self.send_key('esc', after_sleep=1.5)
             button = self.wait_until(lambda: exit_button(self.ocr(*DIALOG_BOX, name='wastes_exit')), time_out=3)

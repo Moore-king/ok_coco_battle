@@ -417,6 +417,12 @@ def _local_key(candidate):
     return version_key(entry.version), entry.local_folder is not None, entry.is_live, entry.timestamp
 
 
+def team_form_key(entry):
+    """同一支队: 同样三个人; 有漂泊者的还要同一个形态。风主和光主的轴(按定位凑的也是每个形态一份)各是各的队,
+    不能互相顶掉: 不然只剩下分高的那个形态, 打本时漂泊者是另一个形态, 这队就整个没了(矩阵 can_field 不让上)。"""
+    return entry.team_key, entry.rover_form if ROVER in entry.members else None
+
+
 def _newest_versions(candidates, by_title=False):
     """同一作者同一支队同一类的轴只留最新版本(工坊同一条轴常有好几个版本; 本地版本更新的话留本地)。
 
@@ -429,7 +435,7 @@ def _newest_versions(candidates, by_title=False):
         if not entry.runs_custom_code or not entry.name.strip():
             rest.append(candidate)
             continue
-        key = (entry.team_key, name_key(entry.name), name_key(entry.author), entry.kind)
+        key = (team_form_key(entry), name_key(entry.name), name_key(entry.author), entry.kind)
         if by_title:
             key += (name_key(entry.title),)
         if key not in newest or _local_key(candidate) > _local_key(newest[key]):
@@ -453,10 +459,10 @@ def _axis_key(candidate):
 
 
 def best_per_team(candidates):
-    """每支队(同样三个人)只留一份代码: 轮椅轴优先, 同类型分高的(_axis_key)。"""
+    """每支队(同样三个人, 漂泊者同一个形态: team_form_key)只留一份代码: 轮椅轴优先, 同类型分高的(_axis_key)。"""
     best = {}
     for candidate in _newest_versions(candidates):
-        key = candidate.team_key
+        key = team_form_key(candidate.entry)
         if key not in best or _axis_key(candidate) > _axis_key(best[key]):
             best[key] = candidate
     return list(best.values())
@@ -1018,8 +1024,10 @@ def _fill_units(left, roster, rover_form=None):
 def fill_teams(capacity, roster, mode, options=None, count=None, rover_form=None):
     """凑数: capacity 里剩下的人({类名: 还能上几次})三个一队, 内置代码打。一轮轮给每队挑一个人(FILL_ROUNDS):
     先每队一个主C、再一个副C、最后一个辅助, 哪种没了挑下一种, 这样每队尽量有输出; 分高的人先上, 多出一两个人不上。
-    count = 最多几队(None = 能凑几队凑几队)。返回 Candidate 列表(分高的在前)。"""
+    count = 最多几队(None = 能凑几队凑几队)。返回 Candidate 列表(分高的在前)。
+    rover_form 没给用 options 里的(打本时读到的现在的形态): 不然凑出别的形态的队, evaluate 又按现在的形态把它剔掉。"""
     options = options or PlanOptions()
+    rover_form = rover_form if rover_form is not None else options.rover_form
     left = {name: value for name, value in capacity.items() if value > 0}
     units = _fill_units(left, roster, rover_form)
     size = sum(left[name] for name in {unit[0] for unit in units}) // 3

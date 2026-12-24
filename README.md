@@ -12,7 +12,7 @@
 - 本项目接替群友 [xiancil/ok_coco_battle](https://github.com/xiancil/ok_coco_battle)
   （v1.1.0）继续维护更新；2.0.0 起适配 OKWW-GB v3.8.30.21+ 宿主架构，
   上游 1.1.0 的 settings.json 开关设计已废弃；
-- **持续适配 OKWW-GB 更新**：随 OKWW-GB 宿主版本演进一步步适配（含内置副本同步），
+- **持续适配 OKWW-GB 更新**：随 OKWW-GB 宿主版本演进一步步适配（含内置副本同步；当前适配 OKWW-GB v4.0.1），
   是 coco 战斗 / 打本能力在 OKWW-GB 上的长期维护形态；原独立整合包 coco-ww-GB
   已于 2026-12-24 停更，相关功能请使用本插件；
 - 插件化改造方法（纯插件架构、命名空间隔离、用户数据与代码分离、
@@ -24,7 +24,7 @@
 ok_coco_battle/
 ├── manifest.json          # 插件清单（3 个打本任务 + 4 个页签，任务指向 coco_src.task.*）
 ├── coco_src/__init__.py   # 私有命名空间入口（别名包 finder：镜像优先 + 宿主兜底）
-├── src_mirror/src/        # coco 战斗引擎镜像（106 文件）
+├── src_mirror/src/        # coco 战斗引擎镜像（121 文件）
 ├── HomeTab.py             # 首页
 ├── DashboardTab.py        # 详细面板
 ├── EndgameTab.py          # 自动打本（深塔/矩阵/海墟）

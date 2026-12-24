@@ -6,7 +6,7 @@ import numpy as np
 
 from ok import Logger, TaskDisabledException, color_range_to_bound
 from coco_src.task import BossBook
-from coco_src.task.BaseCombatTaskOk import BaseCombatTaskOk as BaseCombatTask, CharDeadException, CharRevivedException, white_color
+from coco_src.task.BaseCombatTask import BaseCombatTask, CharRevivedException, white_color
 from coco_src.task.WWOneTimeTask import WWOneTimeTask
 from ok import find_boxes_by_name
 from coco_src.task.task_icons import task_icon
@@ -28,8 +28,6 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
         self.description = "Click Start after Entering Dungeon or Teleporting to The Boss"
         self.name = "🌀 Farm 4C Echo in Dungeon/World"
         self.icon = task_icon('boss')
-        self.group_name = 'Daily Activities'
-        self.group_icon = task_icon('category-daily')
         self.default_config.update({
             'Teleport to Boss': 'No',
             'Boss Level': "80",
@@ -113,20 +111,13 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
             if not self.teleport_to_boss_enabled():
                 return False
             return super().revive_action()
-        try:
-            self.close_revive_popup()
-            self.teleport_to_heal()
-            self.run_until(lambda: False, 's', 1, running=True)
-            self.teleport_to_nearest_boss()
-            self.sleep(0.5)
-            self.run_until(lambda: self.in_combat() or self.find_treasure_icon(), 'w', time_out=12, running=True,
-                           target=True)
-            self.execute_treasure_hunt()
-        except TaskDisabledException:
-            raise
-        except Exception as error:
-            logger.error('Open-world boss recovery failed', error)
-            return False
+        self.teleport_to_heal()
+        self.run_until(lambda: False, 's', 1, running=True)
+        self.teleport_to_nearest_boss()
+        self.sleep(0.5)
+        self.run_until(lambda: self.in_combat() or self.find_treasure_icon(), 'w', time_out=12, running=True,
+                       target=True)
+        self.execute_treasure_hunt()
         self.is_revived = True
         return True
 
@@ -144,8 +135,7 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
         except Exception as e:
             logger.error('farm 4c error, try handle monthly card', e)
             # 有上限: 认不出的双按钮弹窗会被当成领奖弹窗关掉, 重进后又弹, 无限循环 (#1649)
-            if retries > 0 and (self.handle_claim_button() or self.handle_monthly_card()
-                                or self.handle_cloud_disconnect()):
+            if retries > 0 and (self.handle_claim_button() or self.handle_monthly_card()):
                 self.run(retries - 1)
             else:
                 raise
@@ -207,6 +197,8 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
                 self.check_boss_name()
 
                 self.combat_once(wait_combat_time=5, raise_if_not_found=False)
+                if self.is_revived:
+                    continue
 
                 if self.pick_echo():
                     logger.info(f'farm echo on the face')
@@ -230,23 +222,22 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
                         self.wait_until(self.in_combat, raise_if_not_found=False, time_out=5)
                     else:
                         self.wait_until(self.in_combat, raise_if_not_found=False, time_out=1)
+            except TaskDisabledException:
+                raise
             except CharRevivedException:
-                if not self.is_revived and not self.teleport_to_boss_enabled():
+                if not self.teleport_to_boss_enabled():
                     raise
                 recovery_retries += 1
                 if recovery_retries >= max_recovery_retries:
                     self.log_info(self.tr('farm 4c: exceeded recovery retries ({max_recovery_retries}), stop farming').format(max_recovery_retries=max_recovery_retries),
                                   notify=True)
                     return
-                count = round_start_count  # 死亡那一轮不计入刷取次数
-                if self.is_revived:
-                    continue
                 self.log_info(self.tr('farm 4c: death recovered, teleport to boss again'))
+                count = round_start_count  # 死亡那一轮不计入刷取次数
+                self.is_revived = False
                 self.realm_entry_at_heal_point = True  # 恢复后站在信标上; 走大世界进本时会被重置
                 self.teleport_to_configured_boss_and_prepare()
                 continue
-            except (TaskDisabledException, CharDeadException):
-                raise
             except Exception as e:
                 if self.should_reteleport_after_farm_exception():
                     self.log_error(self.tr('Farm failed after walking into boss combat, teleporting again'), e)
@@ -315,7 +306,8 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
                     self.config[name_key] = option
                     logger.info(f'migrate {name_key}={value} -> {option}')
                 continue
-            names = BossBook.known_options(category)
+            names = [n for n in BossBook.known_options(category)
+                     if BossBook.realm_of(n) not in BossBook.ADDED_AFTER_INDEX]
             index = self.config.get(index_key, 1)
             if isinstance(index, int) and 1 <= index <= len(names):
                 self.config[name_key] = names[index - 1]
@@ -459,7 +451,7 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
                 if self.walk_until_f(time_out=20, check_combat=True, running=True):
                     self.scroll_and_click_buttons()
                 self.wait_until(self.in_combat, raise_if_not_found=False, time_out=300)
-            if boss in ('Fenrico') and not self._in_realm:
+            if boss in ('Fenrico'):
                 while self.find_f_with_text():
                     self.sleep(1)
                     self.incr_drop(self.pick_echo())
@@ -753,13 +745,14 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
         else:
             logger.info(f"boss_string is {find_boxes_by_name(texts, [re.compile(r'(?i)^L[Vv].*')])}")
 
+
+
     # ok-ww 保留: 单人挑战按钮 + 结晶波片不足弹窗处理（工坊里的旧队伍代码可能直接调用）
     def click_solo_challenge(self):
         self.click(0.880, 0.911, after_sleep=2)
         # 结晶波片(含备用)不足时, 进队伍界面前会弹「无法获取奖励, 是否继续进入」;
         # 勾选本次登录不再提示并确认, 刷声骸不需要领奖励. 弹窗点击后立即出现, 不弹时只多等 1 秒
         self.wait_click_skip_dialog_confirm(time_out=1)
-
 
 from ok import run_task
 from config import config

@@ -857,6 +857,9 @@ class FrameView(QWidget):
 
     def _minimap_jump(self, pos):
         mini = self.minimap_rect()
+        if mini is None:  # 拖着小地图时滚轮缩回原大小、双击复原或者换了画面: 小地图没了, 不拖了
+            self._minimap_drag = False
+            return
         u = min(1.0, max(0.0, (pos.x() - mini.x()) / mini.width()))
         v = min(1.0, max(0.0, (pos.y() - mini.y()) / mini.height()))
         self.set_zoom(self.zoom, center=(u, v))

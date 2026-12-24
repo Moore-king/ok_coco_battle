@@ -275,9 +275,13 @@ class RunData:
         return (self.end or {}).get('reason', '没有结束记录(进行中或程序退出)')
 
     def char_name(self, slot):
+        """slot 号位的人名; 不知道是谁(slot 是 None: 手打开头预录里还没认过 HUD 就按了数字键)写「?」。"""
         if slot == HUD_HIDDEN:
             return 'HUD 不在'
-        return self.names.get(slot) or f'{slot + 1}号位'
+        name = self.names.get(slot)
+        if name:
+            return name
+        return f'{slot + 1}号位' if isinstance(slot, int) else '?'
 
     def _span_index(self, t):
         i = bisect.bisect_right(self._field_starts, t) - 1

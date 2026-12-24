@@ -69,6 +69,18 @@ def start_enable_watch(task, logger=None):
     threading.Thread(target=watch, name='coco_ww_enable_watch', daemon=True).start()
 
 
+def _game_foreground(task):
+    """鸣潮在前台(和「按 F 开始战斗」一样只认在游戏里按的 F, 在别的窗口打字按 F 不算)。看不出来就当在前台, 照旧记。"""
+    try:
+        check = getattr(task, 'is_game_foreground', None)
+        if callable(check):
+            return bool(check())
+        hwnd = getattr(task, 'hwnd', None)
+        return hwnd is None or bool(hwnd.is_foreground())
+    except Exception:
+        return True
+
+
 def start_f_watch(task, logger=None):
     """把【物理】F 键按下的墙钟时间记到 task._f_last_press。每个 task 只启一次。"""
     if getattr(task, '_f_watch_started', False):
@@ -94,7 +106,7 @@ def start_f_watch(task, logger=None):
             try:
                 # 只读高位: 低位读一次就清而且整个进程共享, 会和别的读者互相吃掉
                 down = bool(user32.GetAsyncKeyState(F_VK) & 0x8000)
-                if down and not was_down and f_settings(task)[0]:
+                if down and not was_down and f_settings(task)[0] and _game_foreground(task):
                     now = time.time()
                     if any(getattr(task, flag, False) for flag in MACRO_BUSY_FLAGS):
                         if logger and now - last_log >= F_LOG_DEBOUNCE:

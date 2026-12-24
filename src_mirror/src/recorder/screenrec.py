@@ -659,9 +659,12 @@ class ScreenRec:
         current = {'run': run, 'plan': plan, 'start': None, 'adopted': None, 'seen': False, 'starter': None}
         self.current = current  # 先登记: 开录线程拿「还是不是这局」决定等不等鸣潮到前台
         if plan['mode'] == 'toggle':
-            for job in self.jobs:
+            # 开录前要等的是现在这几局的收尾; 线程起来以后再看 self.jobs, 这局要是打得快, 会等上自己的收尾
+            # (它又在等开录线程, 两边干等半分钟)
+            previous = list(self.jobs)
+            for job in previous:
                 job.handover.set()  # 上一局还没停录的就不停了, 这局接着录
-            starter = threading.Thread(target=self._press_start, args=(current,), name='axis_recorder_rec',
+            starter = threading.Thread(target=self._press_start, args=(current, previous), name='axis_recorder_rec',
                                        daemon=True)
             current['starter'] = starter
             starter.start()
@@ -691,10 +694,10 @@ class ScreenRec:
             logger.error(f'跑轴记录: 按录屏快捷键 {keys} 出错', e)
             return None
 
-    def _press_start(self, current):
+    def _press_start(self, current, previous=()):
         run, plan = current['run'], current['plan']
         keys, folder = plan['keys'], plan['folder']
-        for job in list(self.jobs):
+        for job in previous:
             job.pressed.wait(30)  # 上一局停录按完或者交接给这局了
             if job.pressed_at is not None:
                 time.sleep(max(0.0, job.pressed_at + STOP_SETTLE_SECONDS - time.perf_counter()))
@@ -705,6 +708,10 @@ class ScreenRec:
             current['adopted'] = recording
             current['seen'] = True
             self.mark(run, time.perf_counter(), '录屏', f'已经在录({os.path.basename(recording)}), 不按开始')
+            return
+        if self.current is not current:
+            # 这局已经打完了(前面等上一局停录等久了, 鸣潮又一直在前台): 不按开始, 收尾可能已经看过「没开录」,
+            # 按了就是一段没人停的录屏。已经在录的那段照旧在上面认下: 上一局交接过来的要靠这局收尾停
             return
         pressed = self.press(keys)
         if pressed is None:

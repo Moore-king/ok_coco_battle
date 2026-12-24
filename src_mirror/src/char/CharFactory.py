@@ -1,6 +1,9 @@
+import time
+
 from coco_src.Labels import Labels
 from coco_src.char.Aemeath import Aemeath
 from coco_src.char.Aalto import Aalto
+from coco_src.char.Anna import Anna
 from coco_src.char.Augusta import Augusta
 from coco_src.char.Baizhi import Baizhi
 from coco_src.char.BaseChar import BaseChar, CharType, Elements, get_default_buff_time
@@ -152,6 +155,7 @@ _char_dict_raw = {
                          'ring_index': Elements.ELECTRIC},
     Labels.char_lily: {'cls': Lily, 'char_type': CharType.HEALER, 'buff_time': 30,
                       'ring_index': Elements.SPECTRO},
+    Labels.char_anna: {'cls': Anna, 'char_type': CharType.SUB_DPS, 'ring_index': Elements.FIRE},
 }
 
 char_dict = {}
@@ -192,6 +196,32 @@ def _find_registered_char(task, box, info, threshold=0.6):
     return task.find_best_match_in_box(box, template_names, threshold=threshold)
 
 
+# 刚被切下场的人, 头像蒙大约 1 秒的灰、压着换人冷却的数字, 自己的模板认不出, 会被认成别人: 长离、莉莉 -> 忌炎,
+# 0.60~0.74 分(12-20、12-21 实机; 59 个头像模拟灰层最高 0.754)。真换了人的头像多在 0.9 以上, 最低的坎特蕾拉 0.80。
+DOUBT_SCORE = 0.78  # 新认出来的人不到这个分, 又比原来的低: 先留着原来的人
+DOUBT_SECONDS = 1.5  # 一直是同一个人超过这么久才换(比灰的那 1 秒长)
+DOUBT_GAP = 1.0  # 隔这么久没看, 重新算
+
+
+def _keep_old_char(old_char, match):
+    """这格原来是 old_char, 这一帧最像的是 match: 该不该先留着原来的人。"""
+    if not old_char or old_char.char_name not in char_names:
+        return False
+    doubt, old_char.slot_doubt = getattr(old_char, 'slot_doubt', None), None
+    if match.confidence >= DOUBT_SCORE or match.confidence >= old_char.confidence:
+        return False
+    name = char_dict[match.name]['canonical_name']
+    if name == old_char.char_name:  # 还是他, 只是看不清: 留着原来的高分
+        return True
+    now = time.monotonic()
+    if doubt is None or doubt[0] != name or now - doubt[2] > DOUBT_GAP:
+        doubt = (name, now, now)
+    if now - doubt[1] > DOUBT_SECONDS:
+        return False
+    old_char.slot_doubt = (name, doubt[1], now)
+    return True
+
+
 def get_char_by_pos(task, box, index, old_char):
     highest_confidence = 0
     info = None
@@ -201,6 +231,7 @@ def get_char_by_pos(task, box, index, old_char):
         info = char_dict.get(old_char.char_name)
         char = _find_registered_char(task, box, info, threshold=0.85)
         if char:
+            old_char.slot_doubt = None
             cls = info.get('cls')
             if not isinstance(old_char, cls):
                 return _apply_char_config(task, cls(task, index, char_name=info['canonical_name'],
@@ -213,6 +244,8 @@ def get_char_by_pos(task, box, index, old_char):
     if not char:
         char = task.find_best_match_in_box(box, char_names, threshold=0.6)
         if char:
+            if _keep_old_char(old_char, char):
+                return old_char
             info = char_dict.get(char.name)
             name = char.name
             cls = info.get('cls')

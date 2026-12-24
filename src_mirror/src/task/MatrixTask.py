@@ -1617,6 +1617,9 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             if not self.restart_due():
                 break
             self.restart_off = True  # 下面不管重开成没成, 这一局不再停下来重开
+            # 宏是有人倒了被叫停的(check_switches 抛的脱战), 还记着在打: 先记成脱战, 不然下面等结算页、读分时
+            # 按键后的等待(sleep_check)看不到队伍 HUD 会当脱战抛出来; 没重开成接着打的那条路会重新开战(force_abyss_combat)
+            self.pause_combat_checks(f'matrix {job.label}: {self.died} fell')
             if self.read_page().kind in OVER_PAGES:  # 正好打完了: 不重开(结算页左下的「重新挑战」是重打这一队)
                 self.log_info(f'{job.label}: {self.died}倒了, 不过已经打完了, 不重开')
                 page = self.wait_result()

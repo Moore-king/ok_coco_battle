@@ -9,7 +9,6 @@ import numpy as np
 
 from ok import BaseTask, Logger, find_boxes_by_name, og, find_color_rectangles, mask_white, Box
 from ok import CannotFindException
-from ok.core.events import communicate
 import cv2
 
 from coco_src.Labels import Labels
@@ -20,14 +19,7 @@ logger = Logger.get_logger(__name__)
 number_re = re.compile(r'(\d+)')
 stamina_re = re.compile(r'(\d+)/(\d+)')
 LOGIN_TEXTS = ["登录", re.compile('Log|点击连接|Click to Connect', re.IGNORECASE), '登入']
-CONNECT_TEXT = re.compile(r'點擊連線|點擊連接|点击连接|Click\s+to\s+Connect', re.IGNORECASE)
 LOGIN_CLICK_SETTLE_TIME = 4  # seconds; keep below AutoLoginTask trigger_interval (5) so triggers don't overlap
-RECHALLENGE_TEXT = re.compile(r'^\s*(?:重新挑战|重新挑戰|再次挑战|再次挑戰|Rechallenge)\s*$', re.IGNORECASE)
-# 云游戏网页弹窗, 如 【云服务错误：1020】检测到您已长时间未进行操作，已和服务器断开连接。
-# 1020 弹窗按钮是"退出游戏", 4012 只有"确定"; 两者都会回到云游戏首页。
-CLOUD_DISCONNECT_TEXTS = re.compile(r'云服务错误|服务器断开|断开连接')
-CLOUD_EXIT_GAME_TEXTS = re.compile(r'^(退出游戏|确定)$')
-CLOUD_RELOGIN_TIMEOUT = 600
 f_white_color = {
     'r': (235, 255),  # Red range
     'g': (235, 255),  # Green range
@@ -47,6 +39,8 @@ BookRow = namedtuple('BookRow', 'name y btn nest kind')
 BookButton = namedtuple('BookButton', 'cy box kind')
 # 读一屏的结果：Boss 行、签名（翻到底判断用）、列表里所有字的高度（估露出多高用）
 BookPage = namedtuple('BookPage', 'rows sig text_ys')
+# 列表右边的滚动条：滑块上沿、下沿、轨道顶（屏高占比）
+BookBar = namedtuple('BookBar', 'top bottom track_top')
 
 
 class BaseWWTask(BaseTask):
@@ -54,55 +48,12 @@ class BaseWWTask(BaseTask):
     # 最近一次看到队伍 HUD 在 / 这一段「不在」从哪一帧起 / 最近一次看到不在, 都是画面截下来的时刻。见 note_team_hud
     team_hud = (0.0, 0.0, 0.0)
 
-    # 素材获取左边的分类菜单。右边列表从 0.44 起，顶上提示条最左到 ~0.36，框到 0.33 为止不会读进来
-    BOOK_MENU_BOX = (0.0, 0.10, 0.33, 0.97)
-
-    # 上方提示条多了少了、列表起点跟着上下挪都在框里，找名字、找按钮都在整块面板里找，再靠滚轮把目标滚出来。
-    # 横向只避开左边分类菜单（≤0.34，里面也有「战歌重奏」几个字）。
-    BOOK_NAME_BOX = (0.40, 0.10, 0.80, 0.97)
-
-    # 每行右侧「直接挑战/前往」按钮所在的竖条（模板认形状）
-    BOOK_BUTTON_BOX = (0.86, 0.10, 0.985, 0.97)
-
-    # 按钮上的字所在的竖条（左边是奖励图标和「直接挑战」前面的地图钉，都不是字）
-    BOOK_LABEL_BOX = (0.84, 0.10, 0.985, 0.97)
-
-    # 模板框和按钮字中心差不到这么多算同一个按钮（按钮高 ≈0.037，两行差 0.14）
-    BOOK_BUTTON_MERGE = 0.03
-
-    # 2K 实测「前往」行 ≈0.05；「限时提前开放」分组的行按钮更靠下 ≈0.065；
-    # 分组标题到下一行按钮中心 ≥0.11，所以分组标题分不到按钮
-    BOOK_ROW_SPAN = 0.095
-
-    BOOK_ROW_FULL_H = 0.10
-
-    # 滚轮 1 格约 0.0244 屏高，一行 Boss 约 0.142。一次最多翻 10 格（≈1.7 行）；
-    # 列表露出来的部分越矮翻得越少：一行从名字顶到按钮底 ≈0.09，翻的距离不超过「露出高度 - 一行」，每一行都有一屏能整行露出来
-    BOOK_SCROLL_TICKS = 10
-
-    BOOK_TICK_H = 0.0244
-
-    # 列表不动，会被当成翻到底而报错（2026-11-22 实机截图）。列表没动时换到头像那一段（x≈0.39~0.45）再滚一次，
-    # 两处都不动才算到头；换过去能滚就以后都用那一处
-    BOOK_SCROLL_XS = (0.56, 0.42)
-
-    # 翻页后高度差不到这么多、字也差不多的文字不跟着列表滚：是列表外面的提示条
-    BOOK_FIXED_DY = 0.003
-
-    # 等级页「单人挑战」和队伍页「开启挑战」都在右下这一条
-    CHALLENGE_BUTTON_BOX = (0.60, 0.86, 0.98, 0.97)
-
-    CHALLENGE_TEXTS = (('team', re.compile(r'开启挑战|開啟挑戰|Start', re.IGNORECASE)),
-                       ('level', re.compile(r'单人挑战|單人挑戰|Solo', re.IGNORECASE)))
-
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.monthly_card_config = self.get_global_config('Monthly Card Config')
         self.char_config = self.get_global_config('Character Config')
         self.key_config = self.get_global_config('Game Hotkey')  # 游戏热键配置
         self.next_monthly_card_start = 0
-        self.login_screen_visible = False
         self.scene: WWScene | None = None
 
     @property
@@ -115,14 +66,7 @@ class BaseWWTask(BaseTask):
 
     def is_open_world_auto_combat(self):
         from coco_src.task.AutoCombatTask import AutoCombatTask
-        from coco_src.task.TacetTask import TacetTask
-        from coco_src.task.DailyTask import DailyTask
-        if isinstance(self, AutoCombatTask):
-            if not self.in_realm():
-                return True
-        elif isinstance(self, (TacetTask, DailyTask)):
-            return True
-        return False
+        return isinstance(self, AutoCombatTask) and not self.in_realm()
 
     def zoom_map(self, esc=True):
         if not self.map_zoomed:
@@ -424,7 +368,7 @@ class BaseWWTask(BaseTask):
                              key=key)
 
     def check_for_monthly_card(self):
-        if not getattr(self, 'in_sleep_check', False) and self.should_check_monthly_card():
+        if self.should_check_monthly_card():
             start = time.time()
             logger.info(f'check_for_monthly_card start check')
             if self.in_combat():
@@ -783,18 +727,9 @@ class BaseWWTask(BaseTask):
 
     def ensure_main(self, esc=True, time_out=30):
         self.info_set('current task', f'wait main esc={esc}')
-        self.login_screen_visible = False
         if not self.logged_in:
             time_out = 600
         if not self.wait_until(lambda: self.is_main(esc=esc), time_out=time_out, raise_if_not_found=False):
-            if not self.logged_in:
-                # A nested DailyTask shares the outer scheduled task's executor.
-                active_task = self.executor.current_task
-                if active_task is not None and active_task.exit_after_task:
-                    # Let the executor report the failure and save its screenshot first.
-                    self.executor.submit(communicate.quit.emit, name='quit after login timeout')
-                if self.login_screen_visible:
-                    raise CannotFindException(self.tr('Timed out on the game login screen.'))
             raise Exception(self.tr('Please start in game world and in team!'))
         self.sleep(0.5)
         self.info_set('current task', f'in main esc={esc}')
@@ -805,42 +740,16 @@ class BaseWWTask(BaseTask):
             if self.in_realm():
                 self.esc_world_confirm()
             return True
-        if self.wait_login() or self.login_screen_visible:
+        if self.wait_login():
             return False
         if self.handle_monthly_card():
             return False
-        if self.handle_cloud_disconnect():
-            return self.in_team_and_world()
         if esc:
             self.log_debug('main esc')
             self.back(after_sleep=2)
             return False
 
-    def find_cloud_disconnect(self):
-        """云游戏断线弹窗: 返回 '退出游戏' 按钮, 否则 None。"""
-        if not self.is_browser():
-            return None
-        texts = self.ocr(box=self.box_of_screen(0.2, 0.25, 0.8, 0.75, hcenter=True, vcenter=True),
-                         name='cloud_disconnect', log=self.debug)
-        if not self.find_boxes(texts, match=CLOUD_DISCONNECT_TEXTS):
-            return None
-        return self.find_boxes(texts, match=CLOUD_EXIT_GAME_TEXTS) or None
-
-    def handle_cloud_disconnect(self):
-        """云游戏断线(如长时间无操作的 1020/4012 错误)后退出到云游戏首页, 再点进入游戏重新登录。"""
-        exit_game = self.find_cloud_disconnect()
-        if not exit_game:
-            return False
-        self.log_info(self.tr('Cloud game disconnected, re-entering the game'), notify=True)
-        self.click(exit_game[0], after_sleep=3)
-        self.logged_in = False
-        # wait_login 在云游戏首页点击"进入游戏", 进游戏后处理登录/月卡, 回到大世界后返回 True
-        self.wait_until(self.wait_login, time_out=CLOUD_RELOGIN_TIMEOUT, raise_if_not_found=True,
-                        settle_time=1)
-        return True
-
     def wait_login(self):
-        self.login_screen_visible = False
         if not self.logged_in:
             if self.in_team_and_world():
                 self.logged_in = True
@@ -856,7 +765,6 @@ class BaseWWTask(BaseTask):
             if login := self.find_boxes(texts,
                                         boundary=login_box,
                                         match=LOGIN_TEXTS):
-                self.login_screen_visible = True
                 if not self.find_boxes(texts, boundary=login_box, match="+86"):
                     # the game may be auto logging in with saved credentials, wait and
                     # confirm the login button is still there before clicking (#1356)
@@ -864,7 +772,6 @@ class BaseWWTask(BaseTask):
                     texts = self.ocr(log=self.debug)
                     login = self.find_boxes(texts, boundary=login_box,
                                             match=LOGIN_TEXTS)
-                    self.login_screen_visible = bool(login)
                     if login and not self.find_boxes(texts, boundary=login_box,
                                                      match="+86"):
                         self.click(login, after_sleep=1)
@@ -893,7 +800,6 @@ class BaseWWTask(BaseTask):
             if switch_login := self.find_one(Labels.switch_account, vertical_variance=0.1, threshold=0.7):
                 if boxes := self.find_boxes(texts, boundary=self.box_of_screen(0.37, 0.63, 0.63, 0.99, hcenter=True,
                                                                                vcenter=True)):
-                    self.login_screen_visible = bool(self.find_boxes(boxes, match=CONNECT_TEXT))
                     self.log_info(self.tr('wait_login {switch_login} {boxes}').format(switch_login=switch_login, boxes=boxes))
                     self.click_relative(0.503, 0.926, hcenter=True, vcenter=True, after_sleep=3)
                     return False
@@ -1057,11 +963,30 @@ class BaseWWTask(BaseTask):
             self.note_team_hud(False)
             return False, -1, exist_count + 1
 
+    def note_team_hud(self, visible):
+        """记下这一帧队伍 HUD 在不在 (team_hud), 按画面是哪一刻截的算, 同一帧读几遍只算一次。
+
+        给持宏队伍的 HUD 看门狗用 (MacroKit.macro_mark): 宏跑着的时候框架不判脱战, 打进结算画面只能看 HUD 连续多久不在。
+        谁读的 in_team 都算, 队伍代码自己的等待循环也算: 11-27 实机两局打进奇点扩张结算画面, 宏都卡在队伍自己的循环里,
+        只算 MacroKit 自己读的那几次, 看门狗要晚好几秒才开始算, 有时一直接不上。
+        「不在」要连成一段: 中间看到过在, 或者跟上一次看到不在隔了 TEAM_HUD_GAP 秒以上 (中间没人看), 都从这一帧重新算。
+        """
+        at = getattr(getattr(self, 'executor', None), '_last_frame_time', None)
+        if at is None:
+            at = time.time()
+        seen, missing, gone = self.team_hud
+        if visible:
+            if at > seen:
+                self.team_hud = (at, missing, gone)
+        elif at > gone:
+            if missing <= seen or at - gone > TEAM_HUD_GAP:
+                missing = at
+            self.team_hud = (seen, missing, at)
+
         # Function to check if a component forms a ring
 
     def find_monthly_card(self):
-        # Mail screens can match this template at scores up to 0.72 (issue #1890).
-        return self.find_one('monthly_card', threshold=0.75, horizontal_variance=0.05, vertical_variance=0.05)
+        return self.find_one('monthly_card', threshold=0.65, horizontal_variance=0.05, vertical_variance=0.05)
 
     def handle_monthly_card(self):
         monthly_card = self.find_monthly_card()
@@ -1097,6 +1022,16 @@ class BaseWWTask(BaseTask):
         self.click_relative(0.95, 0.04)
         self.send_key_up('alt')
         self.sleep(0.5)
+
+    # 素材获取左边的分类菜单。右边列表从 0.44 起，顶上提示条最左到 ~0.36，框到 0.33 为止不会读进来
+    BOOK_MENU_BOX = (0.0, 0.10, 0.33, 0.97)
+
+    def find_book_menu(self, name):
+        """左边菜单里分类标题（「战歌重奏」等）的框，没读到返回 None。"""
+        self.next_frame()
+        texts = self.ocr(*self.BOOK_MENU_BOX, name='boss_book_menu') or []
+        hits = [t for t in texts if BossBook.category_of_title(t.name) == name]
+        return min(hits, key=lambda t: t.y) if hits else None
 
     def open_boss_book(self, name, after_sleep=2):
         self.log_info(self.tr('open_boss_book {name}').format(name=name))
@@ -1230,164 +1165,10 @@ class BaseWWTask(BaseTask):
             raise_if_not_found=False,
         )
 
-    def click_team_challenge(self):
-        self.wait_click_feature('team_start_challenge', raise_if_not_found=True, click_after_delay=0.5, after_sleep=1)
-        self.wait_click_skip_dialog_confirm()
-
-    def wait_click_travel(self):
-        self.wait_until(self.click_traval_button, raise_if_not_found=True, time_out=10)
-
-    def wait_book(self, feature="gray_book_all_monsters", time_out=3):
-        gray_book_boss = self.wait_until(
-            lambda: self.find_one(feature, box='box_gray_book',
-                                  threshold=0.3),
-            time_out=time_out, settle_time=1)
-        logger.info(f'found gray_book_boss {gray_book_boss}')
-        # if self.debug:
-        #     self.screenshot(feature)
-        return gray_book_boss
-
-    def check_main(self):
-        if not self.in_team()[0]:
-            self.click_relative(0, 0)
-            self.send_key('esc')
-            self.sleep(1)
-            if not self.in_team()[0]:
-                raise Exception(self.tr('must be in game world and in teams'))
-        return True
-
-    def _find_book_scroll_top(self):
-        box = self.box_of_screen(0.969, 0.191, 0.978, 0.271, name="bar")
-        self.draw_boxes(boxes=box, color="blue")
-        min_width = self.width_of_screen(5 / 2560)
-        min_height = self.height_of_screen(10 / 1440)
-        boxes = find_color_rectangles(self.frame, book_bar_color, min_width, min_height, threshold=0.8, box=box)
-        if not boxes:
-            return 424 / 2160
-        bar = boxes[0]
-        self.draw_boxes(boxes=bar, color="red")
-        return bar.y / self.height
-
-    def click_on_book_target(self, serial_number: int, total_number: int, structure: list[int] = None):
-        def get_cross_count(structure, sn):
-            current_sum = 0
-            cross_count = 0
-            for s in structure:
-                current_sum += s
-                if sn > current_sum:
-                    cross_count += 1
-                else:
-                    break
-            return cross_count
-
-        self.sleep(0.5)
-        bar_bottom = 0.8806
-        bar_x = 0.9730
-        header_h = 0.028  # calibrated header height (~40px @1440), replaces separator=0.01
-        cross_count = 0
-        container_max_rows = 4
-        target_index = -1
-
-        bar_top = self._find_book_scroll_top()
-
-        if serial_number <= container_max_rows:
-            target_index = serial_number - 1
-        else:
-            calib_cross = get_cross_count(structure, serial_number) if structure else 0
-            calib_container_h = (bar_bottom - bar_top - (len(structure) - 1) * header_h) if structure else (
-                        bar_bottom - bar_top)
-            calib_item_h = calib_container_h / total_number if total_number else 0
-            calib_y = min(bar_top + calib_item_h * serial_number + calib_cross * header_h, bar_bottom)
-            to_click_y = calib_y
-            item_h = calib_item_h
-            self.click(bar_x, to_click_y, after_sleep=1)
-        btns = self.find_feature('boss_proceed', box=self.box_of_screen(0.9113, 0.229, 0.9613, 0.861), threshold=0.8)
-        # adaptive retry: closed-loop correction for residual underscroll (found 3/4 with low max_y)
-        if not target_index > -1 and btns and len(btns) in (3, 4) and structure and serial_number > container_max_rows:
-            max_y = max(b.y / self.height for b in btns)
-            if max_y < 0.73:
-                retry_y = min(to_click_y + item_h * 0.55, bar_bottom) if 'item_h' in locals() and item_h else min(
-                    to_click_y + 0.018, bar_bottom)
-                self.click(bar_x, retry_y, after_sleep=1)
-                btns = self.find_feature('boss_proceed', box=self.box_of_screen(0.9113, 0.229, 0.9613, 0.861),
-                                         threshold=0.8)
-        if not btns:
-            raise Exception(self.tr("can't find boss_proceed"))
-        if target_index > -1:
-            if target_index < len(btns):
-                target = btns[target_index]
-            else:
-                # Fallback: not enough visible rows, scroll with calibrated header
-                calib_cross2 = get_cross_count(structure, serial_number) if structure else 0
-                calib_h2 = (bar_bottom - bar_top - (len(structure) - 1) * header_h) if structure else (
-                            bar_bottom - bar_top)
-                calib_y2 = min(bar_top + (calib_h2 / total_number) * serial_number + calib_cross2 * header_h,
-                               bar_bottom) if total_number else bar_bottom
-                self.click(bar_x, calib_y2, after_sleep=1)
-                btns = self.find_feature('boss_proceed', box=self.box_of_screen(0.9113, 0.229, 0.9613, 0.861),
-                                         threshold=0.8)
-                if not btns:
-                    raise Exception(self.tr("can't find boss_proceed after scroll"))
-                target = max(btns, key=lambda box: box.y)
-        else:
-            target = max(btns, key=lambda box: box.y)
-        self.draw_boxes(boxes=target, color="red")
-        self.click(target, after_sleep=1)
-        feature = self.wait_feature(['fast_travel_custom', 'gray_teleport', 'remove_custom', *TEAM_SCREEN_FEATURES],
-                                    time_out=10, settle_time=0.5, raise_if_not_found=True)
-        return feature.name in TEAM_SCREEN_FEATURES
-
-    def change_time_to_night(self):
-        logger.info('change time to night')
-        self.send_key("esc")
-        self.sleep(1)
-        self.click_relative(0.71, 0.96)
-        self.sleep(2)
-        self.click_relative(0.19, 0.14)
-        self.sleep(1)
-
-        # 调整时间到晚上
-        for _ in range(3):
-            self.click_relative(0.82, 0.53)
-            self.sleep(1)
-
-        self.click_relative(0.52, 0.90)
-        self.sleep(6)
-        self.send_key("esc")
-        self.sleep(1)
-        self.send_key("esc")
-        self.sleep(1)
-
-    def jump(self, after_sleep=0.01):
-        self.send_key(self.key_config.get('Jump Key'), after_sleep=after_sleep)
-
-
-    def note_team_hud(self, visible):
-        """记下这一帧队伍 HUD 在不在 (team_hud), 按画面是哪一刻截的算, 同一帧读几遍只算一次。
-
-        给持宏队伍的 HUD 看门狗用 (MacroKit.macro_mark): 宏跑着的时候框架不判脱战, 打进结算画面只能看 HUD 连续多久不在。
-        谁读的 in_team 都算, 队伍代码自己的等待循环也算: 11-27 实机两局打进奇点扩张结算画面, 宏都卡在队伍自己的循环里,
-        只算 MacroKit 自己读的那几次, 看门狗要晚好几秒才开始算, 有时一直接不上。
-        「不在」要连成一段: 中间看到过在, 或者跟上一次看到不在隔了 TEAM_HUD_GAP 秒以上 (中间没人看), 都从这一帧重新算。
-        """
-        at = getattr(getattr(self, 'executor', None), '_last_frame_time', None)
-        if at is None:
-            at = time.time()
-        seen, missing, gone = self.team_hud
-        if visible:
-            if at > seen:
-                self.team_hud = (at, missing, gone)
-        elif at > gone:
-            if missing <= seen or at - gone > TEAM_HUD_GAP:
-                missing = at
-            self.team_hud = (seen, missing, at)
-
-    def find_book_menu(self, name):
-        """左边菜单里分类标题（「战歌重奏」等）的框，没读到返回 None。"""
-        self.next_frame()
-        texts = self.ocr(*self.BOOK_MENU_BOX, name='boss_book_menu') or []
-        hits = [t for t in texts if BossBook.category_of_title(t.name) == name]
-        return min(hits, key=lambda t: t.y) if hits else None
+    # 等级页「单人挑战」和队伍页「开启挑战」都在右下这一条
+    CHALLENGE_BUTTON_BOX = (0.60, 0.86, 0.98, 0.97)
+    CHALLENGE_TEXTS = (('team', re.compile(r'开启挑战|開啟挑戰|Start', re.IGNORECASE)),
+                       ('level', re.compile(r'单人挑战|單人挑戰|Solo', re.IGNORECASE)))
 
     def find_challenge_button(self):
         """当前停在等级页/队伍页时返回 (页名, 按钮框)，否则 None。
@@ -1431,6 +1212,62 @@ class BaseWWTask(BaseTask):
                     continue
             self.sleep(0.5)
         raise Exception(self.tr('challenge: not in world after {seconds}s').format(seconds=time_out))
+
+    def wait_click_travel(self):
+        self.wait_until(self.click_traval_button, raise_if_not_found=True, time_out=10)
+
+    def wait_book(self, feature="gray_book_all_monsters", time_out=3):
+        gray_book_boss = self.wait_until(
+            lambda: self.find_one(feature, box='box_gray_book',
+                                  threshold=0.3),
+            time_out=time_out, settle_time=1)
+        logger.info(f'found gray_book_boss {gray_book_boss}')
+        # if self.debug:
+        #     self.screenshot(feature)
+        return gray_book_boss
+
+    def check_main(self):
+        if not self.in_team()[0]:
+            self.click_relative(0, 0)
+            self.send_key('esc')
+            self.sleep(1)
+            if not self.in_team()[0]:
+                raise Exception(self.tr('must be in game world and in teams'))
+        return True
+
+    # 素材获取右边整块面板，从体力栏下面到屏幕底，不按「列表大概从哪开始」划窗口：
+    # 上方提示条多了少了、列表起点跟着上下挪都在框里，找名字、找按钮都在整块面板里找，再靠滚轮把目标滚出来。
+    # 横向只避开左边分类菜单（≤0.34，里面也有「战歌重奏」几个字）。
+    BOOK_NAME_BOX = (0.40, 0.10, 0.80, 0.97)
+    # 每行右侧「直接挑战/前往」按钮所在的竖条（模板认形状）
+    BOOK_BUTTON_BOX = (0.86, 0.10, 0.985, 0.97)
+    # 按钮上的字所在的竖条（左边是奖励图标和「直接挑战」前面的地图钉，都不是字）
+    BOOK_LABEL_BOX = (0.84, 0.10, 0.985, 0.97)
+    # 同一行：按钮中心在名字框顶往下 0~0.095 屏高以内，归离它最近的那个名字（量的是名字和按钮的相对距离，和列表从哪开始无关）。
+    # 2K 实测「前往」行 ≈0.05；「限时提前开放」分组的行按钮更靠下 ≈0.065；
+    # 分组标题到下一行按钮中心 ≥0.11，所以分组标题分不到按钮
+    BOOK_ROW_SPAN = 0.095
+    # 模板框和按钮字中心差不到这么多算同一个按钮（按钮高 ≈0.037，两行差 0.14）
+    BOOK_BUTTON_MERGE = 0.03
+    # 滚轮 1 格约 0.0244 屏高，一行 Boss 约 0.142。一次最多翻 10 格（≈1.7 行）；
+    # 列表露出来的部分越矮翻得越少：一行从名字顶到按钮底 ≈0.09，翻的距离不超过「露出高度 - 一行」，每一行都有一屏能整行露出来
+    BOOK_SCROLL_TICKS = 10
+    BOOK_TICK_H = 0.0244
+    BOOK_ROW_FULL_H = 0.10
+    # 翻页后高度差不到这么多、字也差不多的文字不跟着列表滚：是列表外面的提示条
+    BOOK_FIXED_DY = 0.003
+    # 翻页优先点列表右边的滚动条：后台滚轮游戏按真实鼠标在哪找该滚的控件，鼠标不在列表上就滚不动
+    # （2026-12-22 实机：找伪作的神王只读到第一屏就报没找到）；点滚动条不看鼠标。认不出滚动条才用滚轮。
+    # 2K 三个分类实测：滑块 x 2488~2495、灰度 215，细线 x 2490~2493 比两边暗；点在滑块下面，下沿跳到点的地方，
+    # 点在上面，上沿跳过去。轨道底在 y 1277，点 1274 没反应，点 1268 一下到底
+    BOOK_BAR_X = 2491.5 / 2560
+    BOOK_BAR_END = 1277 / 1440
+    BOOK_BAR_LAST = 1268 / 1440
+    BOOK_BAR_SLACK = 8 / 1440  # 滑块离头尾不到这么多就算到头
+    # 滚轮放在每行左半边名字那一段。中间那排奖励图标（x≈0.63~0.83）自己能横着滚，滚轮落在上面只滚图标、
+    # 列表不动，会被当成翻到底而报错（2026-11-22 实机截图）。列表没动时换到头像那一段（x≈0.39~0.45）再滚一次，
+    # 两处都不动才算到头；换过去能滚就以后都用那一处
+    BOOK_SCROLL_XS = (0.56, 0.42)
 
     def _read_book_buttons(self):
         """右边的按钮，从上往下 [BookButton]。
@@ -1505,6 +1342,7 @@ class BaseWWTask(BaseTask):
         sig = (tuple(round(b.cy, 2) for b in buttons), tuple(BossBook.norm(r.name) for r in rows if r.btn is not None))
         return BookPage(rows, sig, [t.y / self.height for t in texts if not BossBook.is_banner_text(t.name)])
 
+    @staticmethod
     def _book_scroll_y(page):
         """滚轮放在列表上：本屏 Boss 行的中间高度。上方提示条再多，滚轮也不会落到提示条上滚不动。"""
         ys = [r.y for r in page.rows if r.btn is not None] or [r.y for r in page.rows]
@@ -1520,6 +1358,7 @@ class BaseWWTask(BaseTask):
         shown = max(page.text_ys) - min(ys)
         return max(2, min(self.BOOK_SCROLL_TICKS, int((shown - self.BOOK_ROW_FULL_H) / self.BOOK_TICK_H)))
 
+    @staticmethod
     def _target_rows(rows, category, target):
         """本页名字对得上 target 的行 [(距离, 行)]。只差一个字的另一个 Boss（如 xx·今州 / xx·梦州）不算。"""
         others = [n for n in BossBook.known_names(category) if not BossBook.same_name(n, target)]
@@ -1531,6 +1370,7 @@ class BaseWWTask(BaseTask):
             hits.append((d, row))
         return hits
 
+    @staticmethod
     def _pick_book_row(rows, category, target, serial, seen, nests):
         """本页能点的目标行 BookRow，没有返回 None。"""
         if target:
@@ -1568,6 +1408,7 @@ class BaseWWTask(BaseTask):
                         scan['no_button'].add(BossBook.display_name(row.name))
         return first
 
+    @staticmethod
     def _new_book_scan(keep=None):
         # seen: 有按钮的行从上往下去重；nests: 梦魇聚落（规范化名字），特异梦魇按序号数时跳过；
         # reads: 规范化文本 -> 读到次数，学新名字只认读到 2 次的，防 OCR 错字进下拉框；
@@ -1581,8 +1422,54 @@ class BaseWWTask(BaseTask):
                 scan[key] = keep[key]
         return scan
 
+    def _book_bar(self):
+        """列表滚动条 BookBar(滑块上沿, 下沿, 轨道顶)（屏高占比），认不出（一屏放得下、不在这一页）返回 None。"""
+        frame = self.frame
+        if frame is None:
+            return None
+        h, w = frame.shape[:2]
+
+        def strip(x1, x2):
+            part = frame[:int(self.BOOK_BAR_END * h), round(x1 * w / 2560):round(x2 * w / 2560), :3]
+            return part.astype(np.float32).mean(axis=(1, 2))
+
+        middle, side = strip(2490, 2494), np.minimum(strip(2480, 2485), strip(2499, 2504))
+        thumb = (middle > 200) & (middle < 232) & (middle - side > 25)
+        edges = np.flatnonzero(np.diff(np.concatenate(([0], thumb.astype(np.int8), [0]))))
+        if not len(edges):
+            return None
+        top, bottom = max(zip(edges[::2], edges[1::2]), key=lambda r: r[1] - r[0])
+        if bottom - top < 0.015 * h:
+            return None
+        # 轨道顶：上面提示条多少不一样，各分类不在同一高度；从滑块往上走到细线没了为止（隔两行还暗就接着走）
+        track, y = top, top
+        while y > 0 and track - y < 3:
+            y -= 1
+            if side[y] - middle[y] > 8:
+                track = y
+        return BookBar(float(top / h), float(bottom / h), float(track / h))
+
+    def _book_bar_target(self, up):
+        """翻一页该点滚动条的哪儿（屏高占比）；往上直接回顶。认不出滚动条、已经到头返回 None。"""
+        bar = self._book_bar()
+        if bar is None:
+            return None
+        if up:
+            return bar.track_top + 5 / 1440 if bar.top - bar.track_top > self.BOOK_BAR_SLACK else None
+        if bar.bottom > self.BOOK_BAR_LAST - self.BOOK_BAR_SLACK:
+            return None
+        # 一次翻不到半个「列表高 - 一行」：每一行至少在两屏里整行露出来（学新名字要读到 2 次）
+        view = self.BOOK_BAR_END - bar.track_top
+        step = max(0.1, (view - self.BOOK_ROW_FULL_H) / 2.2 / view) * (bar.bottom - bar.top)
+        return min(self.BOOK_BAR_LAST, bar.bottom + step)
+
     def _scroll_book(self, scan, page, ticks, x=None):
-        self.scroll_relative(x or scan['scroll_xs'][0], self._book_scroll_y(page), ticks)
+        """翻列表（ticks 正数往上）：点滚动条；指定了 x 或者滚动条用不上时在 x 处滚轮。"""
+        bar_y = self._book_bar_target(ticks > 0) if x is None else None
+        if bar_y is not None:
+            self.click_relative(self.BOOK_BAR_X, bar_y)
+        else:
+            self.scroll_relative(x or scan['scroll_xs'][0], self._book_scroll_y(page), ticks)
         self.sleep(0.6)
 
     def _book_scroll_retry(self, scan, page, ticks, read):
@@ -1599,13 +1486,20 @@ class BaseWWTask(BaseTask):
     def _scroll_book_to_top(self, scan, page, max_scrolls=8):
         """往上滚到列表顶。返回 (动过没有, 最后一屏的签名)。
 
-        一次都没滚动时换个地方再试一次再认定本来就在顶上（滚轮可能落在能横着滚的奖励图标上）。
+        滚动条看得出已经在顶上就不滚；看不出的，一次都没滚动时换个地方再试一次再认定本来就在顶上
+        （滚轮可能落在能横着滚的奖励图标上）。
         """
+        def at_top():
+            bar = self._book_bar()
+            return bar is not None and bar.top - bar.track_top <= self.BOOK_BAR_SLACK
+
         def read():
             self.next_frame()
             return self._read_book_rows(scan)
 
         moved = False
+        if at_top():
+            return moved, page.sig
         for _ in range(max_scrolls):
             self._scroll_book(scan, page, self.BOOK_SCROLL_TICKS * 3)
             new = read()
@@ -1614,6 +1508,8 @@ class BaseWWTask(BaseTask):
             if new.sig == page.sig:
                 break
             moved, page = True, new
+            if at_top():
+                break
         return moved, page.sig
 
     def click_book_target_by_name(self, category, target='', serial=0, max_pages=30):
@@ -1693,12 +1589,30 @@ class BaseWWTask(BaseTask):
                 button=button))
         return feature.name in TEAM_SCREEN_FEATURES
 
+    def change_time_to_night(self):
+        logger.info('change time to night')
+        self.send_key("esc")
+        self.sleep(1)
+        self.click_relative(0.71, 0.96)
+        self.sleep(2)
+        self.click_relative(0.19, 0.14)
+        self.sleep(1)
 
-book_bar_color = {
-    "r": (190, 255),
-    "g": (190, 255),
-    "b": (190, 255),
-}
+        # 调整时间到晚上
+        for _ in range(3):
+            self.click_relative(0.82, 0.53)
+            self.sleep(1)
+
+        self.click_relative(0.52, 0.90)
+        self.sleep(6)
+        self.send_key("esc")
+        self.sleep(1)
+        self.send_key("esc")
+        self.sleep(1)
+
+    def jump(self, after_sleep=0.01):
+        self.send_key(self.key_config.get('Jump Key'), after_sleep=after_sleep)
+
 
 echo_color = {
     'r': (200, 255),  # Red range
@@ -1727,10 +1641,6 @@ def calculate_angle_clockwise(box1, box2):
 
 lower_white = np.array([244, 244, 244], dtype=np.uint8)
 lower_white_none_inclusive = np.array([240, 240, 240], dtype=np.uint8)
-# 技能图标冷却时整体压暗, CD 数字从纯白降到约 137 灰度(半透明白)。
-# 近白阈值(240)会把它们和背景一起抹掉, 于是 CD 读成 0、技能被误判为可用而空按。
-# 120 既能取到这种灰白数字, 实测又不会把普通暗背景误判成文字。
-lower_dim_text = np.array([120, 120, 120], dtype=np.uint8)
 upper_white = np.array([255, 255, 255], dtype=np.uint8)
 black = np.array([0, 0, 0], dtype=np.uint8)
 
@@ -1745,19 +1655,6 @@ def isolate_white_text_to_black(cv_image):
         Black and white image (NumPy array), where matches are black.
     """
     match_mask = cv2.inRange(cv_image, black, lower_white_none_inclusive)
-    output_image = cv2.cvtColor(match_mask, cv2.COLOR_GRAY2BGR)
-
-    return output_image
-
-
-def isolate_dim_text_to_black(cv_image):
-    """CD 数字处于"冷却暗态"时的前处理。
-
-    技能图标冷却时会被整体压暗, 数字化成约 137 灰度的半透明白;
-    近白阈值(240)会把它们和背景一起抹掉, 于是 CD 读成 0、技能被误判为可用。
-    这里把 >120 的像素当文字, 只用于近白阈值一个数字都读不到的情况。
-    """
-    match_mask = cv2.inRange(cv_image, black, lower_dim_text)
     output_image = cv2.cvtColor(match_mask, cv2.COLOR_GRAY2BGR)
 
     return output_image
