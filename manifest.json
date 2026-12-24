@@ -1,7 +1,7 @@
 {
   "file_name": "ok_coco_battle",
   "script_name": "COCO 战斗与打本",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "tasks": [
     [
       "coco_src.task.TowerTask",
