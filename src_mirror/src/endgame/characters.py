@@ -190,9 +190,12 @@ def _is_partner(mate, partners, rover_form):
 def team_modes(members, written=None, rover_form=None):
     """这支队里双模态角色各用哪个模态 {类名: 模态}: written(轴里写的)有的照写的, 没有的按队友定; 定不下来的不放。"""
     modes = {}
+    written = written or {}
     for name in members:
-        mode = (written or {}).get(name) or mode_by_team(name, members, rover_form)[0]
-        if mode and name in DUAL_MODES:
+        if name not in DUAL_MODES:
+            continue
+        mode = written.get(name) or mode_by_team(name, members, rover_form)[0]
+        if mode:
             modes[name] = mode
     return modes
 

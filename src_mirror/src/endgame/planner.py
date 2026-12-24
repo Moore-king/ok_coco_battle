@@ -227,6 +227,7 @@ def newness(members):
     return sum(values) / len(values) if values else 0.0
 
 
+@lru_cache(maxsize=1024)
 def member_profile(name, rover_form=None):
     """(定位, 元素); 漂泊者跟着形态走, 没认出形态时元素不知道。认不出的人返回 (None, None)。"""
     if name == ROVER:
@@ -941,11 +942,22 @@ def _add_copied_rows(plan, tower, tower_copied, known, charged=True):
 
 
 def _fits(candidate, left):
-    return all(left.get(name, 0) > 0 for name in candidate.members)
+    members = candidate.members
+    get = left.get
+    if len(members) == 3:
+        return get(members[0], 0) > 0 and get(members[1], 0) > 0 and get(members[2], 0) > 0
+    return all(get(name, 0) > 0 for name in members)
 
 
 def _spend(candidate, left, amount=1):
-    for name in candidate.members:
+    members = candidate.members
+    if len(members) == 3:
+        first, second, third = members
+        left[first] = left.get(first, 0) - amount
+        left[second] = left.get(second, 0) - amount
+        left[third] = left.get(third, 0) - amount
+        return
+    for name in members:
         left[name] = left.get(name, 0) - amount
 
 
@@ -955,27 +967,47 @@ def best_packing(candidates, capacity, cap=None, count_first=False, offset=0.0, 
     最好的(第一条路就是一队队挑最强的)。返回挑中的队(分高的在前)。"""
     left = {name: value for name, value in capacity.items() if value > 0}
     bonus = COUNT_WEIGHT if count_first else 0.0
-    items = [(bonus + candidate.score - offset, candidate) for candidate in candidates]
-    items = [item for item in items if item[0] > 0 and _fits(item[1], left)]
+    items = []
+    for candidate in candidates:
+        weight = bonus + candidate.score - offset
+        members = candidate.members
+        if weight <= 0:
+            continue
+        if len(members) == 3:
+            if not (left.get(members[0], 0) > 0 and left.get(members[1], 0) > 0
+                    and left.get(members[2], 0) > 0):
+                continue
+        elif not _fits(candidate, left):
+            continue
+        items.append((weight, candidate, members))
     items.sort(key=lambda item: (item[0], _rank_key(item[1])), reverse=True)
-    limit = len(items) if cap is None else min(cap, len(items))
+    count = len(items)
+    limit = count if cap is None else min(cap, count)
     best_value, best, chosen, steps = 0.0, [], [], 0
 
     def bound(start, slots):
         """从第 start 支往后最多还能加多少分: 前 slots 支加起来, 和每人最多分到的(一队的分三个人平分)加起来, 取小的。"""
         top, taken, share = 0.0, 0, {}
-        for index in range(start, len(items)):
-            weight, candidate = items[index]
-            if not _fits(candidate, left):
+        get = left.get
+        for index in range(start, count):
+            weight, _candidate, members = items[index]
+            size = len(members)
+            if size == 3:
+                if not (get(members[0], 0) > 0 and get(members[1], 0) > 0 and get(members[2], 0) > 0):
+                    continue
+            elif not all(get(name, 0) > 0 for name in members):
                 continue
             if taken < slots:
                 top += weight
                 taken += 1
             third = weight / 3
-            for name in candidate.members:
+            for name in members:
                 if third > share.get(name, 0.0):
                     share[name] = third
-        return min(top, sum(value * left[name] for name, value in share.items()))
+        total = 0.0
+        for name, value in share.items():
+            total += value * left[name]
+        return top if top < total else total
 
     def search(start, value):
         nonlocal best_value, best, steps
@@ -984,11 +1016,15 @@ def best_packing(candidates, capacity, cap=None, count_first=False, offset=0.0, 
             best_value, best = value, list(chosen)
         if len(chosen) >= limit:
             return
-        for index in range(start, len(items)):
+        get = left.get
+        for index in range(start, count):
             if steps > budget:
                 return
-            weight, candidate = items[index]
-            if not _fits(candidate, left):
+            weight, candidate, members = items[index]
+            if len(members) == 3:
+                if not (get(members[0], 0) > 0 and get(members[1], 0) > 0 and get(members[2], 0) > 0):
+                    continue
+            elif not all(get(name, 0) > 0 for name in members):
                 continue
             if value + bound(index, limit - len(chosen)) <= best_value + 1e-6:
                 return

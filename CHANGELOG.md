@@ -1,5 +1,47 @@
 # CHANGELOG
 
+## 2.7.0（2026-12-25，工坊三源联动对齐 + 自动打本切换提速）
+
+**工坊三源并集与下载兜底（`src_mirror/src/char/Workshop.py` 重写）**
+
+- 工坊索引改为三源并发并集：主源 `wk321425/coco-ww-char-code` + `derek3411888/ok-ww-char-code` +
+  `yamadafz/ok-ww-char-code`；按 `(slug, 文件名)` 合并、主源优先，单源失败不影响其余，全部失败退回过期缓存；
+  实测并集 97 条（原单源 80 条，补回 yamada 独有 16 条、derek 独有 1 条），与工坊插件页看到的一致；
+- 每个索引/队伍/文件请求都展开成「原始 GitHub + ghfast.top/gh-proxy.com 加速 + jsDelivr」并发抢答，
+  域名白名单校验（`cfokwwchar.ok-script.com`/`raw.githubusercontent.com`/`ghfast.top`/`gh-proxy.com`/`cdn.jsdelivr.net`）；
+- 下载地址兼容与修复：`okwwcharcode.ok-script.com` 旧地址自动改写到主源 raw；索引 `rawUrl` 指向已下线的
+  `ok-oldking/ok-ww-char-code` 时按 `LIVE_REPOS` 换成在线社区快照仓库（derek/yamada）重试；
+  候选还包括 `downloadUrl` 与主源 `codes/<文件名>` 兜底，失败时错误信息列出各地址失败原因；
+- 新增本地磁盘缓存（`cache/char/workshop_net/`，TTL 12 小时，过期缓存可作短暂回退），
+  索引/队伍详情/下载文件分层缓存，缓存命中毫秒级；`refresh_workshop_codes` 走 `force=True` 强制刷新；
+- 保持旧接口兼容（`fetch_workshop_file`、`parse_workshop_index`、`workshop_entries`、
+  `workshop_code_members`、`team_workshop_members` 等签名/返回不变）。
+
+**「刷新工坊索引」「下载要用的轴」与自动打本联动（`endgame/axis_catalog.py`、`endgame/team_code.py`、`EndgameTab.py`）**
+
+- `team_code.download_workshop_entries(entries, workers=2)`：先并发下载（默认 2 线程，避免代理/网络
+  拥塞下超时），再按原顺序串行写入存档库（同队伍多版本写 `state.json` 必须串行）；
+  拆出 `apply_workshop_archive` 复用，`ensure_local_copy` 保留兼容；
+- EndgameTab「下载要用的轴」改用上面的并发下载；完成（或「刷新工坊索引」完成）后清空方案缓存、
+  更新目录 stamp；
+- 新增 `axis_catalog.local_catalog_stamp()`：工坊缓存戳 + `configs/custom_teams`、`custom_team_variants`
+  两层目录 `(name, mtime_ns, is_dir)` 摘要；`EndgameTab.showEvent` 发现 stamp 变化（工坊角色代码页
+  导入/删除队伍、下载轴进存档库、刷新索引、其他进程更新缓存）就在后台静默 `_load_catalog(quiet=True)`
+  重读目录并重算，回到「自动打本」页签即可看到新队伍/新轴，无需重启或手动刷新。
+
+**自动打本页签切换卡顿与方案计算优化（`endgame/planner.py`、`tower_buffs.py`、`wastes_tokens.py`、`characters.py`、`EndgameTab.py`）**
+
+- 方案计算提速：`member_profile` 加 `lru_cache`；`best_packing` 的 `bound`/`search` 与 `_fits/_spend`
+  对固定三成员队伍做内联快速路径（保持分支定界逻辑不变）；`floor_gain`/`token_gain` 加 `lru_cache`，
+  `preference` 缓存 tuple 版本；`team_modes` 跳过非双形态角色；
+  实测（离屏同环境）矩阵方案 0.73~0.83s → 0.26s、海墟 0.77s → 0.19s；
+- 方案结果 LRU 缓存（`_plan_cache`，最多 16 条，键 = 玩法 + 选项 + 角色库 JSON + 目录 id）；
+  `has_picks` 有手动选择时按清除选择后的选项缓存自动建议；`_show_plan` 同一方案对象去重；
+- 配队/增益下拉性能：`PickCombo` 直接继承 `QComboBox`（不再触发每次构造宿主 `ComboBox` 的
+  弹层/主题重建）；新增 `LazyCombo`，增益/轴下拉首次打开弹层时才建 `QListView`/主题；
+  整表重建期间 `setUpdatesEnabled(False)`；
+  实测切页签 0.72~0.83s → 0.05~0.27s（命中缓存 0.05~0.09s）。
+
 ## 2.6.1（2026-12-24，OKWW-GB 宿主交互修正 + 改动总账）
 
 - **修复自动战斗卡片/刷 4C 页签在 OKWW-GB 上不显示**：`HomeTab._task()` 原来只用 `get_task_by_class`

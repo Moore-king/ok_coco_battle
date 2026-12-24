@@ -254,6 +254,7 @@ def token_buffs(desc):
     return parse_buffs(_carry_team(text))
 
 
+@lru_cache(maxsize=16384)
 def token_gain(token, team):
     """带这个信物让这队(damage_profile.TeamDamage)的伤害乘多少(1.0 = 没用)。说明没有的: 金色只知道对哪个属性就当那个属性
     伤害最终提升 GOLD_GUESS, 别的当没用。"""
@@ -263,13 +264,18 @@ def token_gain(token, team):
     return floor_gain(token_buffs(desc), team) if desc else 1.0
 
 
-def preference(team, tokens):
-    """这队自动挑信物的先后 [Token]: 让这队伤害乘得多的在前(token_gain), 一样多按 rank; 不自动挑的(rank 0)、对这队没用的
-    不列。"""
+@lru_cache(maxsize=512)
+def _preference(team, tokens):
     scored = [(round(token_gain(token, team), 4), token) for token in tokens if token.rank > 0]
     scored = [(gain, token) for gain, token in scored if gain > 1.0]
     scored.sort(key=lambda item: (-item[0], -item[1].rank))
-    return [token for _gain, token in scored]
+    return tuple(token for _gain, token in scored)
+
+
+def preference(team, tokens):
+    """这队自动挑信物的先后 [Token]: 让这队伤害乘得多的在前(token_gain), 一样多按 rank; 不自动挑的(rank 0)、对这队没用的
+    不列。"""
+    return list(_preference(team, tuple(tokens)))
 
 
 def left(token, supply, endless=False):

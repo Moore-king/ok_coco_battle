@@ -59,15 +59,11 @@ def code_status_label(entry):
     return CODE_STATUS_LABELS[code_status(entry)]
 
 
-def ensure_local_copy(entry):
-    """工坊里才有的轴下到存档库(不动生效的那份), 返回带上本地目录的条目; 本地本来就有的原样返回。
+def apply_workshop_archive(entry, info):
+    """把已下载校验好的工坊 zip 存进存档库(不动生效的那份), 返回带上本地目录的条目。
 
-    要联网, 放后台线程。下下来的和生效的那份一字不差时, 直接算「本地生效中」。"""
-    if code_status(entry) != CODE_DOWNLOAD:
-        return entry
+    单独拆出来给界面并发下载用: 联网下载可以多线程同时下几份, 写存档库仍按顺序逐个来。"""
     from coco_src.char.TeamVariants import active_variant_id, add_variant_from_archive, get_variant_root
-    from coco_src.char.Workshop import download_workshop_archive
-    info = download_workshop_archive(entry.code)
     if tuple(normalize_team(info['team'])) != tuple(entry.members):
         raise ValueError(f'工坊包里的队伍和索引对不上: {entry.filename}')
     variant_id, added = add_variant_from_archive(info)
@@ -78,6 +74,52 @@ def ensure_local_copy(entry):
     folder = get_variant_root(entry.members) / variant_id
     logger.info(f'endgame: {entry.filename} -> {folder} ({"added" if added else "already stored"})')
     return replace(entry, local_folder=str(folder), is_live=False, variant_id=variant_id)
+
+
+def ensure_local_copy(entry):
+    """工坊里才有的轴下到存档库(不动生效的那份), 返回带上本地目录的条目; 本地本来就有的原样返回。
+
+    要联网, 放后台线程。下下来的和生效的那份一字不差时, 直接算「本地生效中」。"""
+    if code_status(entry) != CODE_DOWNLOAD:
+        return entry
+    from coco_src.char.Workshop import download_workshop_archive
+    info = download_workshop_archive(entry.code)
+    return apply_workshop_archive(entry, info)
+
+
+def download_workshop_entries(entries, workers=2):
+    """批量把要下载的轴下到存档库: 联网下载并发(2 份同时拉, 每份自己还有多镜像并发; 再高内网/代理会互相挤),
+    写存档库按原顺序。
+
+    返回和 entries 等长的 [(entry 或 None, 新条目 或 None, 错误 或 None)]。"""
+    from coco_src.char.Workshop import download_workshop_archive
+    results = [None] * len(entries)
+    pending = [(index, entry) for index, entry in enumerate(entries) if code_status(entry) == CODE_DOWNLOAD]
+    for index, entry in enumerate(entries):
+        if code_status(entry) != CODE_DOWNLOAD:
+            results[index] = (entry, entry, None)
+    if not pending:
+        return results
+    infos = {}
+
+    def fetch(index):
+        entry = entries[index]
+        try:
+            infos[index] = download_workshop_archive(entry.code)
+        except Exception as error:  # noqa: BLE001 每份单独记录失败原因
+            results[index] = (entry, None, error)
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(pending))), thread_name_prefix='workshop-dl') as pool:
+        list(pool.map(fetch, [index for index, _entry in pending]))
+    for index, entry in pending:  # 写存档库要串行(同一支队的多个版本会改同一份 state.json)
+        if index not in infos:
+            continue
+        try:
+            results[index] = (entry, apply_workshop_archive(entry, infos[index]), None)
+        except Exception as error:  # noqa: BLE001
+            results[index] = (entry, None, error)
+    return results
 
 
 def code_tag(entry):

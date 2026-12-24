@@ -45,11 +45,13 @@
 
 """
 
+import dataclasses
+import enum
 import threading
 
-from collections import Counter
+from collections import Counter, OrderedDict
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pathlib import Path
 
@@ -61,11 +63,9 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QIcon, Q
 
 from PySide6.QtWidgets import (
 
-    QAbstractItemView, QApplication, QCheckBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit,
-
-    QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
-
-    QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLayout,
+    QLineEdit, QListView, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 
 )
 
@@ -79,7 +79,7 @@ from ok.ui.qt.kit.feedback import show_toast
 
 from ok.ui.qt.kit.icons import icon
 
-from ok.ui.qt.kit.inputs import ComboBox, NumberBox
+from ok.ui.qt.kit.inputs import ComboBox, NumberBox, require_focus_for_wheel
 
 from ok.ui.qt.kit.labels import Label
 
@@ -99,7 +99,9 @@ from coco_src.endgame.axis_catalog import (
 
     KIND_ADVANCED, KIND_FILL, KIND_GENERIC, KIND_LABELS, KIND_NATIVE, KIND_NORMAL, KIND_WHEELCHAIR, MODE_MATRIX,
 
-    MODE_TOWER, MODE_WASTES, build_catalog, load_cached_workshop_codes, refresh_workshop_codes,
+    MODE_TOWER, MODE_WASTES, build_catalog, load_cached_workshop_codes, local_catalog_stamp,
+
+    refresh_workshop_codes,
 
 )
 
@@ -119,9 +121,8 @@ from coco_src.endgame.planner import (
 
     PlanOptions, TeamPick, axis_fits_team,
 
-    axis_id, matrix_team_counts, parse_team_value, plan_mode, release_rank, same_team, slot_id, suggested_picks,
-
-    team_value,
+    axis_id, has_picks, matrix_team_counts, parse_team_value, plan_mode, release_rank, same_team, slot_id,
+    suggested_picks, team_value,
 
 )
 
@@ -141,7 +142,7 @@ from coco_src.endgame.settings import (
 
 from coco_src.endgame.team_code import (
 
-    CODE_DOWNLOAD, CODE_LIVE, CODE_VARIANT, code_status, code_status_label, ensure_local_copy,
+    CODE_DOWNLOAD, CODE_LIVE, CODE_VARIANT, code_status, code_status_label, download_workshop_entries,
 
 )
 
@@ -162,6 +163,42 @@ from coco_src.task.WastesTask import WastesTask
 
 
 logger = Logger.get_logger(__name__)
+
+
+
+def _freeze_option(value):
+
+    """配队缓存键: PlanOptions / 角色库里的 dict/list/dataclass/enum 递归变成可哈希值(内容一样键就一样)。"""
+
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+
+        return (type(value).__name__, tuple((field.name, _freeze_option(getattr(value, field.name)))
+
+                                            for field in dataclasses.fields(value)))
+
+    if isinstance(value, enum.Enum):
+
+        return (type(value).__name__, value.name)
+
+    if isinstance(value, dict):
+
+        return tuple(sorted(((_freeze_option(key), _freeze_option(item)) for key, item in value.items()),
+
+                            key=repr))
+
+    if isinstance(value, (set, frozenset)):
+
+        return tuple(sorted((_freeze_option(item) for item in value), key=repr))
+
+    if isinstance(value, (list, tuple)):
+
+        return tuple(_freeze_option(item) for item in value)
+
+    if isinstance(value, (str, int, float, bool, bytes, type(None))):
+
+        return value
+
+    return repr(value)
 
 
 
@@ -1614,15 +1651,95 @@ class AxisPicker(Popover):
 
 
 
-class PickCombo(ComboBox):
+class LazyCombo(QComboBox):
 
-    """「队伍」「用哪份轴」那格: 看着和下拉一样(显示这格现在用的), 点开是选人 / 选轴面板。"""
+    """表格里的下拉(增幅、信物): 构造时只建 QComboBox, 第一次点开才按宿主 ComboBox 的样子装弹层(建列表视图、铺样式)。
+
+    配队表每切一次页签整张重建, 一次几十个下拉; 宿主 ComboBox 构造时逐个建视图铺样式, 占了重建时间的近一半。"""
+
+
+
+    def __init__(self, parent=None):
+
+        super().__init__(parent)
+
+        require_focus_for_wheel(self)
+
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self._popup_ready = False
+
+
+
+    def _prepare_popup(self):
+
+        self._popup_ready = True
+
+        try:
+
+            view = QListView(self)
+
+            view.setObjectName('comboPopupList')
+
+            view.setViewportMargins(0, 4, 0, 4)
+
+            self.setView(view)
+
+            theme.install(view)
+
+            try:
+
+                from ok.ui.qt.kit.inputs import _ComboItemDelegate
+
+                view.setItemDelegate(_ComboItemDelegate(view))
+
+            except Exception:  # noqa: BLE001 宿主内部类改名就用默认委托
+
+                pass
+
+            view.setTextElideMode(Qt.TextElideMode.ElideRight)
+
+            popup = view.window()
+
+            popup.setWindowFlags(popup.windowFlags() | Qt.WindowType.FramelessWindowHint
+
+                                 | Qt.WindowType.NoDropShadowWindowHint)
+
+            popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+        except Exception as e:  # noqa: BLE001 装饰失败照样能用默认下拉
+
+            logger.warning(f'endgame: prepare combo popup failed: {e}')
+
+
+
+    def showPopup(self):
+
+        if not self._popup_ready:
+
+            self._prepare_popup()
+
+        super().showPopup()
+
+
+
+class PickCombo(QComboBox):
+
+    """「队伍」「用哪份轴」那格: 看着和下拉一样(显示这格现在用的), 点开是选人 / 选轴面板。
+
+    直接继承 QComboBox(宿主 ComboBox 构造时给每个实例建 QListView 并铺一遍弹层样式, 配队表整张重建时几十个下拉
+
+    光构造就几百毫秒); 这里不弹原生列表, 只借 QComboBox 的画法, 点开走自己的面板。"""
 
 
 
     def __init__(self, on_open, parent=None):
 
-        super().__init__(parent=parent)
+        super().__init__(parent)
+
+        require_focus_for_wheel(self)
+
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self._on_open = on_open
 
@@ -2219,9 +2336,15 @@ class EndgameTab(CustomTab):
 
         self.catalog_loading = False
 
+        self._catalog_stamp = None
+
         self.busy = False
 
         self.plan = None
+
+        self._plan_cache = OrderedDict()  # (玩法, 选项, 角色库, 目录) -> 排好的 ModePlan; 切回看过的页签不用重算
+
+        self._shown_plan = None
 
         self.tiles = {}
 
@@ -3407,6 +3530,12 @@ class EndgameTab(CustomTab):
 
             self._load_catalog()
 
+        elif self.catalog is not None and not self.catalog_loading and self._local_catalog_stamp() != self._catalog_stamp:
+
+            # 在工坊页导入/删过队伍、或本地存档/工坊索引缓存变了: 回到这页时后台重读目录, 不用重开页面
+
+            self._load_catalog(quiet=True)
+
         self._sync_tower_options()
 
         self._refresh_tower_state()
@@ -3459,11 +3588,37 @@ class EndgameTab(CustomTab):
 
 
 
-    def _load_catalog(self):
+    @staticmethod
+
+    def _local_catalog_stamp():
+
+        try:
+
+            return local_catalog_stamp()
+
+        except Exception as e:  # noqa: BLE001 读状态失败就不重读目录
+
+            logger.warning(f'endgame: read local catalog stamp failed: {e}')
+
+            return None
+
+
+
+    def _load_catalog(self, quiet=False):
 
         self.catalog_loading = True
 
-        self._set_status('正在读轴目录…')
+        if not quiet:
+
+            self._set_status('正在读轴目录…')
+
+
+
+        def work():
+
+            stamp = self._local_catalog_stamp()
+
+            return stamp, build_catalog()
 
 
 
@@ -3475,17 +3630,21 @@ class EndgameTab(CustomTab):
 
                 logger.error('endgame: build catalog failed', error)
 
-                self._set_status(f'读轴目录出错: {error}')
+                if not quiet or self.catalog is None:
+
+                    self._set_status(f'读轴目录出错: {error}')
 
                 return
 
-            self.catalog = result
+            self._catalog_stamp, self.catalog = result
+
+            self._plan_cache.clear()
 
             self._replan()
 
 
 
-        self._run_in_background(build_catalog, done)
+        self._run_in_background(work, done)
 
 
 
@@ -3507,6 +3666,46 @@ class EndgameTab(CustomTab):
 
 
 
+    PLAN_CACHE_SIZE = 16
+
+    def _plan_key(self, mode, options, roster):
+
+        return (mode, _freeze_option(options), _freeze_option(roster.to_json()), id(self.catalog))
+
+    def _cached_plan(self, mode, options, roster):
+
+        """同一玩法+同一选项+同一角色库+同一轴目录, 排好的配队直接复用(切回看过的页签是毫秒级)。"""
+
+        key = self._plan_key(mode, options, roster)
+
+        cached = self._plan_cache.get(key)
+
+        if cached is not None:
+
+            self._plan_cache.move_to_end(key)
+
+            return cached
+
+        plan = plan_mode(mode, self.catalog, roster, options)
+
+        self._plan_cache[key] = plan
+
+        while len(self._plan_cache) > self.PLAN_CACHE_SIZE:
+
+            self._plan_cache.popitem(last=False)
+
+        return plan
+
+    def _cached_suggested(self, mode, options, roster, plan):
+
+        if not has_picks(options, mode):
+
+            return {pick.key: pick for pick in plan.picks}
+
+        bare = replace(options, manual={}, teams={})
+
+        return {pick.key: pick for pick in self._cached_plan(mode, bare, roster).picks}
+
     def _replan(self):
 
         if self.catalog is None:
@@ -3517,9 +3716,9 @@ class EndgameTab(CustomTab):
 
             mode, roster, options = self._current_mode(), self._roster(), self._plan_options()
 
-            self.plan = plan_mode(mode, self.catalog, roster, options)
+            self.plan = self._cached_plan(mode, options, roster)
 
-            self.suggested = suggested_picks(mode, self.catalog, roster, options, self.plan)
+            self.suggested = self._cached_suggested(mode, options, roster, self.plan)
 
         except Exception as e:  # noqa: BLE001 配队出错只影响这页显示
 
@@ -3537,6 +3736,12 @@ class EndgameTab(CustomTab):
 
     def _show_plan(self, plan):
 
+        if plan is self._shown_plan:
+
+            return
+
+        self._shown_plan = plan
+
         table = self.plan_table
 
         ratio = screen_ratio(self)
@@ -3546,6 +3751,8 @@ class EndgameTab(CustomTab):
         self.team_picker.close_popover()
 
         self._buff_titles = {}  # 增幅回路卡名(打本时读到的), 每次重建表重读
+
+        table.setUpdatesEnabled(False)  # 整表重建期间先别刷新/滚动条重算
 
         table.setRowCount(0)  # 连上次的下拉格子一起清掉, 整张表重建
 
@@ -3600,6 +3807,8 @@ class EndgameTab(CustomTab):
                 table.setCellWidget(row, BUFF_COLUMN, self._token_combo(item))
 
         table.resizeRowsToContents()
+
+        table.setUpdatesEnabled(True)
 
         prefix = f'{plan.mode}|'
 
@@ -4046,7 +4255,7 @@ class EndgameTab(CustomTab):
 
         key = team_key(sub, item.candidate.members, item.entry.rover_form)
 
-        combo = ComboBox()
+        combo = LazyCombo()
 
         combo.addItem('默认', None)
 
@@ -4102,7 +4311,7 @@ class EndgameTab(CustomTab):
 
         slot = slot_id(item.key)
 
-        combo = ComboBox()
+        combo = LazyCombo()
 
         auto = item.token.name if item.token is not None else '不换'
 
@@ -4340,7 +4549,9 @@ class EndgameTab(CustomTab):
 
             count = refresh_workshop_codes()
 
-            return count, build_catalog()
+            stamp = self._local_catalog_stamp()
+
+            return count, stamp, build_catalog()
 
 
 
@@ -4356,7 +4567,11 @@ class EndgameTab(CustomTab):
 
                 return
 
-            count, self.catalog = result
+            count, stamp, self.catalog = result
+
+            self._catalog_stamp = stamp
+
+            self._plan_cache.clear()
 
             show_toast(self.window(), f'工坊里有 {count} 份队伍代码', title='刷新好了', tone='success')
 
@@ -4386,19 +4601,11 @@ class EndgameTab(CustomTab):
 
         def work():
 
-            results = []
+            results = download_workshop_entries(needed)
 
-            for entry in needed:
+            stamp = self._local_catalog_stamp()
 
-                try:
-
-                    results.append((entry, ensure_local_copy(entry), None))
-
-                except Exception as e:  # noqa: BLE001 一份失败不影响别的
-
-                    results.append((entry, None, e))
-
-            return results, build_catalog()
+            return results, stamp, build_catalog()
 
 
 
@@ -4414,7 +4621,11 @@ class EndgameTab(CustomTab):
 
                 return
 
-            results, self.catalog = result
+            results, stamp, self.catalog = result
+
+            self._catalog_stamp = stamp
+
+            self._plan_cache.clear()
 
             failed = [f'{entry.title}: {problem}' for entry, _copy, problem in results if problem is not None]
 

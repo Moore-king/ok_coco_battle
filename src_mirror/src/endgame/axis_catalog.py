@@ -737,19 +737,60 @@ def save_workshop_codes(codes, path=WORKSHOP_CACHE):
 
 
 def refresh_workshop_codes(path=WORKSHOP_CACHE):
-    """联网拉一次工坊索引并缓存(要联网, 放后台线程)。返回条数。"""
+    """联网拉一次工坊索引(三源并集)并缓存(要联网, 放后台线程)。返回条数。"""
     from coco_src.char.Workshop import fetch_all_workshop_teams
-    codes = fetch_all_workshop_teams()
+    codes = fetch_all_workshop_teams(force=True)
     save_workshop_codes(codes, path)
     return len(codes)
 
 
 def workshop_cache_stamp(path=WORKSHOP_CACHE):
-    """工坊索引缓存的修改时间(纳秒), 还没拉过是 None。角色代码页打开工坊也会更新缓存, 自动打本回到页面时比这个决定要不要重读目录。"""
+    """工坊索引缓存的修改时间(纳秒), 还没拉过是 None。"""
     try:
         return Path(path).stat().st_mtime_ns
     except OSError:
         return None
+
+
+def local_catalog_stamp():
+    """本地队伍/存档 + 工坊索引缓存的状态指纹, 界面重新显示时比对决定要不要重读轴目录。
+
+    角色代码页(工坊插件)导入/删除队伍、自动打本下载轴进存档库、刷新工坊索引后,
+    这个指纹都会变, 自动打本页回到前台时据此重建目录(不用重开页面)。"""
+    from ok.util.config import Config
+    from coco_src.char.CustomCharLoader import CUSTOM_TEAM_FOLDER
+    stamps = [workshop_cache_stamp()]
+    try:
+        root = Path(Config.config_folder)
+    except Exception:  # noqa: BLE001 配置还没起来时只比索引缓存
+        return tuple(stamps)
+    for folder in (root / CUSTOM_TEAM_FOLDER, root / 'custom_team_variants'):
+        try:
+            folders = sorted(folder.iterdir(), key=lambda item: item.name)
+        except OSError:
+            stamps.append(None)
+            continue
+        for entry in folders:
+            try:
+                stamps.append((entry.name, entry.stat().st_mtime_ns, entry.is_dir()))
+                if not entry.is_dir():
+                    continue
+                children = sorted(entry.iterdir(), key=lambda item: item.name)
+            except OSError:
+                continue
+            for child in children:
+                try:
+                    stamps.append((entry.name, child.name, child.stat().st_mtime_ns))
+                    if not child.is_dir():
+                        continue
+                    for leaf in sorted(child.iterdir(), key=lambda item: item.name):
+                        try:
+                            stamps.append((entry.name, child.name, leaf.name, leaf.stat().st_mtime_ns))
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
+    return tuple(stamps)
 
 
 def workshop_details(team, name, author, version, codes=None, description=None):

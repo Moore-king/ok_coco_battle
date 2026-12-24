@@ -12,6 +12,7 @@
 """
 import re
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
 from coco_src.char.BaseChar import Elements
 from coco_src.endgame.damage_profile import ANOMALIES, ELEMENT_WORDS, OFF_STATES, RUPTURE, STEADY, STRAIN, member_share
@@ -152,6 +153,7 @@ def member_gain(buffs, member, team):
     return gain
 
 
+@lru_cache(maxsize=16384)
 def floor_gain(buffs, team):
     """这层的干扰让这队(damage_profile.TeamDamage)的伤害乘多少。"""
     return sum(member.weight * member_gain(buffs, member, team) for member in team.members)
