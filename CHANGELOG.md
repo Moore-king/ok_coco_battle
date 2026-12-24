@@ -15,6 +15,9 @@
   海墟信物/模型、队伍代码、矩阵卡等）；
 - 刷 4C（镜像内）：FarmEchoTask 上游改按 Boss 名字选（BossBook），并保留插件自有
   `click_solo_challenge` 兼容工坊旧队伍代码；修复「排在列表后面的 Boss 找不到」；
+- 群友初版补丁复核（`docs/群友改动记录.md`）：上游 v2.0.10 已修/重写的采用上游
+  （Onnx float32 预处理、BaseCombatTask/BaseWWTask/WastesTask 重写）；上游仍未修的
+  CombatCheck/FKeyStart 锁定等待与 Onnx DirectML 两行保留最小补丁；
 - 宿主适配/冲突排查：插件 manifest 仍只注册深塔/矩阵/海墟 3 个任务；宿主自带
   自动战斗/刷 4C 任务不被插件覆盖、插件 HomeTab 的对应页签在宿主环境自动隐藏
   （不重复注册同名任务）；OKWW-GB v4.0.1 宿主下 15 个引擎模块 + 4 个页签导入冒烟全过。
