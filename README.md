@@ -22,9 +22,9 @@
 
 ```
 ok_coco_battle/
-├── manifest.json          # 插件清单（3 个打本任务 + 4 个页签，任务指向 coco_src.task.*）
+├── manifest.json          # 插件清单（3 个打本任务 + 1 个触发任务「跑轴记录」+ 4 个页签）
 ├── coco_src/__init__.py   # 私有命名空间入口（别名包 finder：镜像优先 + 宿主兜底）
-├── src_mirror/src/        # coco 战斗引擎镜像（121 文件）
+├── src_mirror/src/        # coco 战斗引擎镜像（139 文件，角色文件已补齐）
 ├── HomeTab.py             # 首页
 ├── DashboardTab.py        # 详细面板
 ├── EndgameTab.py          # 自动打本（深塔/矩阵/海墟）
@@ -58,6 +58,16 @@ ok_coco_battle/
 
 ## 依赖说明
 
-页签内的打本编排（`src/endgame/*`）、跑轴复盘（`src/recorder/*`）等模块
-以插件镜像形式提供；角色层（`src/char/*`）镜像缺失的子模块由 coco_src
-finder 回落宿主原版（宿主文件始终保留在磁盘上）。
+页签内的打本编排（`src/endgame/*`）、跑轴记录/复盘（`src/recorder/*`）、全部角色
+（`src/char/*`）以插件镜像形式提供；其余宿主基础设施模块（`Labels`/`WWScene`/
+`WWOneTimeTask` 等）由 coco_src finder 回落宿主原版。
+
+- **跑轴记录**：manifest 已注册触发任务 `coco_src.recorder.AxisRecorder`（「跑轴记录」），
+  默认开启（与上游一致），记录 coco 打本战斗与手打模式到 `logs/axis_runs`，在「跑轴复盘」页查看；
+  覆盖范围只 patch `coco_src` 引擎（宿主自带自动战斗/刷 4C 不记录，避免改动宿主战斗类）。
+  帧/局数保留可在「触发任务」里按设置调整。
+- **队伍代码**：与 ok-team-workshop-GB 共用 `configs/custom_teams*`；加载队伍代码时把
+  `from src.` 改写为 `from coco_src.`，比较/导出内置代码时统一还原成 `src` 写法，
+  保证工坊/宿主/原版 coco-ww 的导入型队伍代码与导出文件互通。
+- **与工坊交互**：首页「队伍代码」按钮会跳到 ok-team-workshop-GB 提供的页面；
+  未启用工坊插件时给出提示。

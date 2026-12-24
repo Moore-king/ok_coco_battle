@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import symtable
+import types
 import uuid
 import zipfile
 from pathlib import Path
@@ -214,9 +215,18 @@ def read_folder_char_code(folder, team, char_cls):
     return read_builtin_char_code(char_cls)
 
 
+_COCO_SRC_IMPORT_RE = re.compile(r"(?m)^([ \t]*(?:from|import)[ \t]+)coco_src(?=[.\s,;]|$)")
+
+
+def _to_src_imports(text):
+    """把插件镜像里改写成 coco_src 的 import 还原回 src（与上游/工坊/队伍包一致）。"""
+    return _COCO_SRC_IMPORT_RE.sub(r"\1src", text)
+
+
 def _normalize_code(code):
-    """换行符统一成 \\n, 和 read_text 读出来的一样。"""
-    return code.replace("\r\n", "\n").replace("\r", "\n")
+    """统一换行，并把 coco_src 导入还原成 src，用于比较/摘要。"""
+    normalized = code.replace("\r\n", "\n").replace("\r", "\n")
+    return _to_src_imports(normalized)
 
 
 def code_digest(code):
@@ -1114,7 +1124,7 @@ def read_builtin_char_code(char_cls):
     path = inspect.getsourcefile(char_cls)
     if not path:
         raise RuntimeError(f"Cannot find source file for {char_cls.__name__}")
-    code = Path(path).read_text(encoding="utf-8")
+    code = _to_src_imports(Path(path).read_text(encoding="utf-8"))
     _builtin_code_cache[char_cls] = code
     return code
 
@@ -1185,13 +1195,23 @@ def _load_custom_char_class_from_file(char_cls, path):
     return custom_cls
 
 
-def _load_class_from_file(char_cls, path, module_name):
-    spec = importlib.util.spec_from_file_location(module_name, path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Cannot load custom char module: {path}")
+# 工坊/队伍代码与 coco-ww 导出的角色代码都写 `from src.xxx import ...`；在插件里
+# 宿主已经缓存了 src.*（宿主原版类），直接 exec 会继承到宿主 BaseChar，过不了
+# coco_src.char.BaseChar 的继承校验（所有导入型队伍代码都会加载失败）。执行前把
+# 导入语句按行改写成 coco_src（镜像优先、宿主兜底），其余源码与行号保持不变。
+_SRC_IMPORT_RE = re.compile(r"(?m)^([ \t]*(?:from|import)[ \t]+)src(?=[.\s,;]|$)")
 
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+
+def rewrite_team_code_imports(text):
+    return _SRC_IMPORT_RE.sub(r"\1coco_src", text)
+
+
+def _load_class_from_file(char_cls, path, module_name):
+    source = Path(path).read_text(encoding="utf-8-sig")
+    module = types.ModuleType(module_name)
+    module.__file__ = str(path)
+    module.__package__ = ""
+    exec(compile(rewrite_team_code_imports(source), str(path), "exec"), module.__dict__)
     custom_cls = getattr(module, char_cls.__name__, None)
     if custom_cls is None:
         raise RuntimeError(f"Custom code must define class {char_cls.__name__}")

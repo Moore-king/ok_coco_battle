@@ -3074,9 +3074,39 @@ class HomeTab(QWidget):
 
         page = self._page_widget(class_name_)
 
+        if page is None and class_name_ == 'CharacterCodeTab':
+
+            # 角色代码页由 ok-team-workshop-GB 插件提供；个别版本类名/包装不同，按工坊页面特征兜底找
+
+            window = getattr(og, 'main_window', None)
+
+            pages = getattr(window, '_pages', None) or {}
+
+            for candidate in pages.values():
+
+                name = type(candidate).__name__
+
+                if name in ('CharacterCodeTab', 'WorkshopTab') or '工坊' in str(getattr(candidate, 'name', '')):
+
+                    page = candidate
+
+                    break
+
         if page is not None:
 
             og.main_window.switch_to(page)
+
+            return True
+
+        if class_name_ == 'CharacterCodeTab':
+
+            self._toast('请先在插件管理启用「队伍工坊」(ok-team-workshop-GB)', 'danger')
+
+        else:
+
+            self._toast(f'找不到页面：{class_name_}', 'danger')
+
+        return False
 
 
 

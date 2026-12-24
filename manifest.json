@@ -1,7 +1,7 @@
 {
   "file_name": "ok_coco_battle",
   "script_name": "COCO 战斗与打本",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "tasks": [
     [
       "coco_src.task.TowerTask",
@@ -14,6 +14,10 @@
     [
       "coco_src.task.WastesTask",
       "WastesTask"
+    ],
+    [
+      "coco_src.recorder.AxisRecorder",
+      "AxisRecorderTask"
     ]
   ],
   "custom_tabs": [

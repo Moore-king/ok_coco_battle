@@ -1,5 +1,48 @@
 # CHANGELOG
 
+## 2.5.0（2026-12-24，适配 OKWW-GB：两插件交互修复 + 跑轴记录 + 矩阵 UI + 角色同步）
+
+**两插件（ok_coco_battle / ok-team-workshop-GB）与宿主交互修复**
+
+- **队伍代码加载修复**：插件镜像的 `CustomCharLoader` 加载 `configs/custom_teams` 队伍代码时
+  把 `from src.` / `import src` 按行改写为 `coco_src`（源码与行号不变）；此前队伍代码继承
+  宿主 `src.char.BaseChar`，过不了 `coco_src.char.BaseChar` 继承校验，**所有导入型队伍代码
+  在插件里都会加载失败并回退内置代码**；
+- **镜像补齐 16 个角色文件**（Aalto/Augusta/Brant/Chisa/Chixia/Hsin/JingRan/Lingyang/Linnai/
+  Lumi/Lupa/Mornye/Phoebe/Phrolova/Suoming/Yangyang，来自 v2.0.10 并改写命名空间）：
+  此前缺的这些角色走宿主兜底，`coco_src.char.CharFactory` 里混入宿主 BaseChar 子类；
+  补齐后 59 个角色类全部继承 coco BaseChar，`Hsin`/`Suoming`/`Phoebe` 等队伍代码子类化正常；
+- **内置代码命名空间统一**：`read_builtin_char_code`/`_normalize_code`/`code_digest` 统一把
+  `coco_src` 导入还原成 `src` 再比较/摘要/写出；`builtin_code_history.json` 追加宿主 OKWW-GB
+  自带内置角色代码摘要（8 个差异文件），工坊在 OKWW-GB 新建/切内置的队伍在 coco 侧正确
+  识别为内置副本；导出/写出的队伍代码保持原版 `src` 写法，工坊、宿主、原版 coco-ww 互通；
+- 工坊 vendor loader 切代码模式时清理过期 `builtin_copies`（见 ok-team-workshop-GB v1.2.6）；
+- `HomeTab`「队伍代码」按钮：仍按 `CharacterCodeTab` 找页面（工坊插件页面类名一致），
+  增加 `WorkshopTab`/页面标题兜底与未启用工坊时的明确提示。
+
+**跑轴自动记录（AxisRecorderTask）**
+
+- manifest `tasks` 注册 `["coco_src.recorder.AxisRecorder", "AxisRecorderTask"]`（宿主 loader
+  识别为 TriggerTask）；默认开启（上游一致），设置项在「触发任务」页；记录存 `logs/axis_runs`；
+- 镜像内 6 个 PATCH_POINTS 全部命中；宿主生产布局下实例安装/卸载 recorder 通过
+  （`_axis_recorder` 挂上/摘下正常、无 failed_reason）；只 patch `coco_src` 引擎，
+  **范围= coco 打本（深塔/矩阵/海墟）+ 手打模式；宿主自带自动战斗/刷 4C 不记录**（按批准方案 A）。
+
+**矩阵「全自动分析」UI 补齐**
+
+- 插件 `EndgameTab` 按上游补「总分到」「每队最多重打 N 次」「估计多拿 X 分也重打」
+  「椰果轴凹 N 次」四个控件，沿用 `MatrixTask.CONFIG_TARGET/RETRY/LUCK/COCO` 键与默认值；
+  重打那一行仅在矩阵全自动分析下显示。
+
+**角色同步（v2.0.10 落后补齐）**
+
+- 镜像 `char/Anna.py`（上游 164 行完整版：主C/辅助双打法、欲壑/赤月魅影/月蚀）与
+  `char/YangYangSp.py`（声骸按到进冷却为止）；Anna 的 `anna_ember/anna_moon/anna_scythe`
+  标签与 3 张模板以插件 `assets/templates/`（FeatureSet 命名空间 `ok_coco_battle/`）提供，
+  `Anna.py` 使用对应命名空间特征名；宿主 `Labels` 无需改动；
+- 全部 5 个现有导入型队伍（Aemeath/Linnai/Mornye、Danjin/Rover/ShoreKeeper、Hiyuki/Lucilla/
+  Suisui、Hsin/ShoreKeeper/Suoming、Phoebe/Verina/Zani）在宿主生产布局下逐成员加载通过。
+
 ## 2.4.0（2026-12-24，同步上游 coco-ww v2.0.6→v2.0.10 + 适配 OKWW-GB v4.0.1）
 
 同步上游 coco-ww v2.0.8~v2.0.10 的引擎能力（20 个上游提交，镜像更新 29 个文件 + 新增

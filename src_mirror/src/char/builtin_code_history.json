@@ -1,5 +1,5 @@
 {
-  "note": "内置角色代码(src/char/<类名>.py)以前出过的每一版的摘要, 用来认记摘要以前切到内置代码的队伍目录里的副本; tools/make_builtin_code_history.py 生成, 只加不删",
+  "note": "内置角色代码(src/char/<类名>.py)以前出过的每一版的摘要, 用来认记摘要以前切到内置代码的队伍目录里的副本; tools/make_builtin_code_history.py 生成, 只加不删 | 2026-12-24: 追加 OKWW-GB 宿主自带内置角色代码摘要（工坊在 OKWW-GB 里新建/切内置队伍写的副本来自宿主内置，coco 引擎认作内置副本）",
   "sha256": [
     "0130ac620fab69a5919708997f50718fa463b50d36e31cd0b99d6bd0cab5d3e5",
     "03e2c2d80068b5c0b0b412a958718ff7dc6a4ae509922abe44ac95bcbfccfb77",
@@ -121,6 +121,14 @@
     "fe839ff680a9aa313d99272ad3d03148693bb9f6a21534346833266d62ffaffa",
     "ff0bd3bb4d8638467dfb7e13494aea3d9282208159ee1feba4c69bfa81f59562",
     "ff1fe9748a6f410a3290824b7bf9543da6730008d1cfd1b197b4ff6e0b4fb093",
-    "ffe0b8d1e20a15203331da47e6a77b5b2c46248a7bd32cbb4d5b546ddf60a847"
+    "ffe0b8d1e20a15203331da47e6a77b5b2c46248a7bd32cbb4d5b546ddf60a847",
+    "6c206a998b527659c89fa16f2ea881b2eb51dacf362ea0341ee0d041bfff28bb",
+    "a75198c2a6161c1642aa3d9f1c60b900834cbbb58eb0e317aa2454412fb5cf51",
+    "033540f7ba52b88c1b28a3b02986c7b67905c979acf3e9265cd0a494a7023490",
+    "3781e0d8dc9f931e55c47b06f99f236e41f1878919e35e1957a6af9ef6e2f2c1",
+    "88c4df85de6fe3ea8d01668d4652958118a3410256c7cb6929119c9140f1636e",
+    "9e3d8a7e54a1a057ca2354f235c287112cf9cc2dd60ed0edf5cf8c3fc2830a0f",
+    "66fe3460f0ce7a46bf848e0edb2619f6a702506f68783096d057d07e1378105d",
+    "3aa6f2806f909b77bc026a05ca50a88e43ee122f0076f34b3600798347613ba2"
   ]
 }
