@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## 2.6.0（2026-12-24，悬浮按键框 keybar 移植 + 首页开关/位置）
+
+- **移植上游 coco-ww v2.0.10 的「悬浮按键框」**：`src_mirror/src/keybar/`（`__init__`/`bar`/`flow`/`row`/`watch`
+  共 5 文件，导入按插件规则改写为 `coco_src`），打本/自动战斗/手打时在游戏画面显示当前场上角色这一段
+  按了哪些键、长按几秒、接下来按什么；窗口点得穿、不抢焦点，只在游戏窗口前台时显示；键位显示来自
+  实际发出的输入 + 游戏日志（不挑队伍代码写法），历史轨迹存 `cache/keybar/`；
+- **钩子只挂插件自己的 coco 引擎**：`watch.py` 挂 `coco_src.combat.CombatCheck`、`coco_src.task.BaseWWTask`、
+  `coco_src.recorder.recorder` 的输入方法与 `user32.SendInput`；宿主自带自动战斗/刷 4C 不显示（与跑轴记录
+  范围一致）。与 `AxisRecorder` 共存（上游同为 recorder 补丁族）；
+- **首页开关/位置（存插件自己的 `configs/HomeTab.json`，不动宿主 Basic Options）**：
+  `HomeTab` 自动战斗卡片新增「悬浮按键框」开关（`Keybar Show`，默认关）与「按键框位置：上方/下方」
+  按钮（`Keybar Place`，默认上方，开关打开后才显示）；开关/位置即时生效（KeyBar 每次读取插件配置）；
+- **生命周期**：`HomeTab.showEvent` 首次创建 `KeyBar`（`coco_src.keybar.bar.KeyBar`），
+  `HomeTab.dispose()`（插件停用/卸载、应用退出时由宿主控制器调用）释放窗口并卸载 watch 钩子；
+  异常只记日志，不影响主页；
+- **测试**：移植上游 `tests/test_keybar.py`（58 项，flow/watch/bar/row 全过，运行需宿主内嵌 python +
+  `QT_QPA_PLATFORM=offscreen`，PYTHONPATH 含内置插件目录与宿主 working）；隔离宿主 E2E 增加 keybar 断言
+  （创建/配置读写/停用释放/重启启用重建）。
+
 ## 2.5.1（2026-12-24，注释修正）
 
 - 镜像 `src_mirror/src/task/BossBook.py` 两处注释按游戏真实机制更正：「限时提前开放」会把

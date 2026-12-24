@@ -103,6 +103,10 @@ BG_KEY = 'Background Image'
 
 PAGE_KEY = 'Onetime Page'  # 右卡停在哪个页签
 
+KEYBAR_SHOW_KEY = 'Keybar Show'  # 悬浮按键框开关（存插件自己的 HomeTab 配置，不动宿主 Basic Options）
+
+KEYBAR_PLACE_KEY = 'Keybar Place'  # 按键框位置：上方/下方
+
 BG_FILE_STEM = 'home_background'  # 选的图复制成 configs/home_background.<后缀>, 原图挪走了也不丢
 # 包内置默认背景（v3.8.31.07）——用户未上传时回退用。绝对路径：Qt 的 QImage
 # 对相对路径的解析基准不稳定（cwd/appDir 歧义），按本文件位置推导，pyc 形态同样正确
@@ -1224,7 +1228,7 @@ class ToggleRow(QPushButton):
 
 
 
-    def __init__(self, height=46, parent=None):
+    def __init__(self, height=46, parent=None, label=None):
 
         super().__init__(parent)
 
@@ -1258,6 +1262,8 @@ class ToggleRow(QPushButton):
 
         self._on = None
 
+        self._label = label
+
 
 
     @property
@@ -1278,7 +1284,8 @@ class ToggleRow(QPushButton):
 
         self.knob.set_on(on)
 
-        self.text.setText('已开启' if on else '已关闭')
+        status = '已开启' if on else '已关闭'
+        self.text.setText(f'{self._label} \u00b7 {status}' if self._label else status)
 
         color = WHITE if on else TEXT_SECONDARY
 
@@ -1287,6 +1294,40 @@ class ToggleRow(QPushButton):
                                 'font-size: 15px; font-weight: 700;')
 
 
+
+
+
+
+
+class _PluginKeyBarConfig:
+
+    """把插件的 HomeTab 配置适配成 keybar 需要的 .get(键) 接口（不写宿主 Basic Options）。"""
+
+    def __init__(self, home):
+
+        self._home = home
+
+    def get(self, key, default=None):
+
+        try:
+
+            from coco_src.keybar import PLACE, SHOW
+
+        except Exception:
+
+            return default
+
+        if key == SHOW:
+
+            return bool(self._home.config.get(KEYBAR_SHOW_KEY, False))
+
+        if key == PLACE:
+
+            place = self._home.config.get(KEYBAR_PLACE_KEY) or '上方'
+
+            return place if place in ('上方', '下方') else '上方'
+
+        return default
 
 
 
@@ -1322,7 +1363,11 @@ class HomeTab(QWidget):
 
         self.executor = None
 
-        self.config = Config(CONFIG_NAME, {BG_KEY: '', PAGE_KEY: FARM})
+        self.config = Config(CONFIG_NAME, {BG_KEY: '', PAGE_KEY: FARM, KEYBAR_SHOW_KEY: False, KEYBAR_PLACE_KEY: '上方'})
+
+        self._key_bar = None
+
+        self._keybar_quit_connected = False
 
         self._image = None  # 原图 (QImage)
 
@@ -1709,6 +1754,26 @@ class HomeTab(QWidget):
         self.combat_toggle.clicked.connect(self._on_combat_toggle)
 
         column.addWidget(self.combat_toggle)
+
+        # 悬浮按键框：开关放自动战斗卡片里，位置在开关下面（存插件自己的配置）
+
+        self.keybar_toggle = ToggleRow(40, label='悬浮按键框')
+
+        self.keybar_toggle.setToolTip('打的时候在游戏画面上显示当前角色这一段按了哪些键')
+
+        self.keybar_toggle.clicked.connect(self._on_keybar_toggle)
+
+        column.addWidget(self.keybar_toggle)
+
+        self.keybar_place_button = _button('按键框位置：上方', 'glass', 32, radius=10, size=12, weight=600)
+
+        self.keybar_place_button.setToolTip('切换悬浮按键框显示在游戏画面的上方/下方')
+
+        self.keybar_place_button.clicked.connect(self._on_keybar_place)
+
+        self.keybar_place_button.setVisible(False)
+
+        column.addWidget(self.keybar_place_button)
 
         return card
 
@@ -2154,6 +2219,8 @@ class HomeTab(QWidget):
 
         self.refresh()
 
+        self._ensure_key_bar()
+
         self._schedule_rebuild()
 
 
@@ -2287,6 +2354,8 @@ class HomeTab(QWidget):
             onetime = self._refresh_onetime()
 
             self._refresh_combat(onetime)
+
+            self._refresh_keybar()
 
         except Exception as e:
 
@@ -2863,6 +2932,98 @@ class HomeTab(QWidget):
         QTimer.singleShot(200, self.refresh)
 
 
+
+    # --- 悬浮按键框（keybar） -------------------------------------------------------------
+
+    def _ensure_key_bar(self):
+
+        if self._key_bar is not None:
+
+            return
+
+        try:
+
+            from PySide6.QtWidgets import QApplication
+
+            from coco_src.keybar.bar import KeyBar
+
+            self._key_bar = KeyBar(_PluginKeyBarConfig(self))
+
+            app = QApplication.instance()
+
+            if app is not None and not self._keybar_quit_connected:
+
+                app.aboutToQuit.connect(self.dispose)
+
+                self._keybar_quit_connected = True
+
+        except Exception as e:
+
+            logger.error(f'主页: 悬浮按键框没建起来 {e}')
+
+            self._key_bar = None
+
+    def _refresh_keybar(self):
+
+        try:
+
+            on = bool(self.config.get(KEYBAR_SHOW_KEY, False))
+
+            self.keybar_toggle.set_on(on)
+
+            place = self.config.get(KEYBAR_PLACE_KEY) or '上方'
+
+            if place not in ('上方', '下方'):
+
+                place = '上方'
+
+            self.keybar_place_button.setText(f'按键框位置：{place}')
+
+            self.keybar_place_button.setVisible(on)
+
+        except Exception as e:
+
+            logger.debug(f'主页: 刷新按键框开关出错 {e}')
+
+    def _on_keybar_toggle(self):
+
+        try:
+
+            self.config[KEYBAR_SHOW_KEY] = not self.keybar_toggle.on
+
+        except Exception as e:
+
+            logger.error(f'主页: 悬浮按键框开关出错 {e}')
+
+        self._refresh_keybar()
+
+    def _on_keybar_place(self):
+
+        cur = self.config.get(KEYBAR_PLACE_KEY) or '上方'
+
+        try:
+
+            self.config[KEYBAR_PLACE_KEY] = '下方' if cur == '上方' else '上方'
+
+        except Exception as e:
+
+            logger.error(f'主页: 按键框位置出错 {e}')
+
+        self._refresh_keybar()
+
+    def dispose(self):
+
+        bar, self._key_bar = self._key_bar, None
+
+        if bar is not None:
+
+            try:
+
+                bar.dispose()
+
+            except Exception as e:
+
+                logger.debug(f'主页: 卸载按键框出错 {e}')
 
     def _on_combat_toggle(self):
 
