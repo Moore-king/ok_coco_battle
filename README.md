@@ -12,6 +12,9 @@
 - 本项目接替群友 [xiancil/ok_coco_battle](https://github.com/xiancil/ok_coco_battle)
   （v1.1.0）继续维护更新；2.0.0 起适配 OKWW-GB v3.8.30.21+ 宿主架构，
   上游 1.1.0 的 settings.json 开关设计已废弃；
+- **持续适配 OKWW-GB 更新**：随 OKWW-GB 宿主版本演进一步步适配（含内置副本同步），
+  是 coco 战斗 / 打本能力在 OKWW-GB 上的长期维护形态；原独立整合包 coco-ww-GB
+  已于 2026-12-24 停更，相关功能请使用本插件；
 - 插件化改造方法（纯插件架构、命名空间隔离、用户数据与代码分离、
   合规打包与发布）参考 [okwwgb-plugin-guide 插件开发手册](https://github.com/Moore-king/okwwgb-plugin-guide)。
 
