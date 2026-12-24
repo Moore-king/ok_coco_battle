@@ -5,6 +5,9 @@
   `from src.*` → `from coco_src.*`（bar.py 的 gamelog、row.py 的 endgame.characters、watch.py 的 recorder/
   CombatCheck/BaseWWTask），并把报错文案里“重启 coco-ww”改为“重启”；其余逻辑保持上游原样。
 - 宿主接入（`HomeTab.py`）：
+  - v2.6.1：`HomeTab._task()` 增加按类名回退（宿主任务 `src.task.AutoCombatTask/FarmEchoTask` 与
+    coco_src 类对象模块名不同，否则自动战斗卡片整张隐藏→keybar 开关也看不到）；检测到宿主有全局运行栏时
+    隐藏首页自带的 `status_chip` 与 `run_button`（与宿主右上角启动按钮重复，调用同一 `run_bar.toggle_executor`）。
   - 配置键：`Keybar Show`（默认 False）、`Keybar Place`（默认 '上方'），存插件自己的
     `configs/HomeTab.json`；适配器 `_PluginKeyBarConfig` 把 `悬浮按键框`/`按键框位置` 映射到这两个键，
     不读不写宿主 Basic Options（避免每次同步上游与宿主 config.py 冲突）。

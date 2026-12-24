@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 2.6.1（2026-12-24，OKWW-GB 宿主交互修正 + 改动总账）
+
+- **修复自动战斗卡片/刷 4C 页签在 OKWW-GB 上不显示**：`HomeTab._task()` 原来只用 `get_task_by_class`
+  匹配类对象；宿主任务以 `src.task.AutoCombatTask` / `src.task.FarmEchoTask` 注册，镜像/兜底导入的
+  `coco_src.task.*` 类模块名不同导致匹配失败 → 卡片被 `setVisible(False)` 隐藏（连带 keybar 开关看不到）。
+  现在按类对象取不到时按类名回退（`get_task_by_class_name` + 任务列表类名），自动战斗卡片/刷 4C 恢复正常；
+- **去掉首页重复的「启动 F9」与状态胶囊**：OKWW-GB 主窗口顶部始终有全局运行栏（连接状态 + 启动鸣潮 F9），
+  首页自带按钮调用的也是同一个 `run_bar.toggle_executor`（无逻辑冲突，纯重复 UI）；检测到宿主运行栏时
+  隐藏首页 `run_button` 与 `status_chip`；
+- 新增 `docs/适配改动总账.md`：完整记录插件相对原版 coco-ww v2.0.10 的全部适配改动（命名空间/角色/战斗/
+  录制/keybar/UI/资源/测试）；README 加链接；`docs/keybar适配说明.md`、`docs/上游v2.0.10合并说明.md` 同步。
+
 ## 2.6.0（2026-12-24，悬浮按键框 keybar 移植 + 首页开关/位置）
 
 - **移植上游 coco-ww v2.0.10 的「悬浮按键框」**：`src_mirror/src/keybar/`（`__init__`/`bar`/`flow`/`row`/`watch`

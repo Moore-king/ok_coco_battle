@@ -2215,6 +2215,8 @@ class HomeTab(QWidget):
 
         super().showEvent(event)
 
+        self._sync_host_run_bar()
+
         self._refresh_timer.start()
 
         self.refresh()
@@ -2249,6 +2251,26 @@ class HomeTab(QWidget):
 
             self.refresh()
 
+    def _sync_host_run_bar(self):
+
+        """OKWW-GB 主窗口顶部始终显示全局运行栏（连接状态 + 启动/暂停 F9）。
+
+        插件首页自带的连接胶囊与「启动 F9」按钮在宿主上会和全局栏重复，且两者
+        都调同一个 run_bar.toggle_executor（逻辑不冲突，只是重复）；检测到宿主
+        运行栏时隐藏首页这两个控件。coco-ww 独立版原本用 show_run_bar=False 隐藏
+        全局栏，而 OKWW-GB 框架没有该页属性。
+        """
+
+        if self._run_bar() is None:
+
+            return
+
+        for widget in (getattr(self, 'status_chip', None), getattr(self, 'run_button', None)):
+
+            if widget is not None:
+
+                widget.hide()
+
 
 
     def _executor(self):
@@ -2269,11 +2291,45 @@ class HomeTab(QWidget):
 
             cls = getattr(__import__(module, fromlist=[name]), name)
 
-            return executor.get_task_by_class(cls)
+            task = executor.get_task_by_class(cls)
+
+            if task is not None:
+
+                return task
 
         except Exception:
 
-            return None
+            pass
+
+        # OKWW-GB 宿主任务以 src.task.<Name> 注册，而 coco_src 镜像/兜底导入的类对象
+
+        # 模块名不同，get_task_by_class 按 (module, qualname) 匹配取不到；按类名回退
+
+        # （宿主与插件任务重名时，宿主只会注册一份；Tower/Matrix/Wastes 仅插件注册）。
+
+        getter = getattr(executor, 'get_task_by_class_name', None)
+
+        if callable(getter):
+
+            try:
+
+                task = getter(name)
+
+                if task is not None:
+
+                    return task
+
+            except Exception:
+
+                pass
+
+        for task in list(getattr(executor, 'onetime_tasks', None) or []) + list(getattr(executor, 'trigger_tasks', None) or []):
+
+            if type(task).__name__ == name:
+
+                return task
+
+        return None
 
 
 

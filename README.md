@@ -9,6 +9,8 @@
 
 ## 项目来源与维护
 
+- 相对原版 coco-ww 做了哪些适配改动：见 [docs/适配改动总账.md](docs/适配改动总账.md)
+
 - 本项目接替群友 [xiancil/ok_coco_battle](https://github.com/xiancil/ok_coco_battle)
   （v1.1.0）继续维护更新；2.0.0 起适配 OKWW-GB v3.8.30.21+ 宿主架构，
   上游 1.1.0 的 settings.json 开关设计已废弃；
