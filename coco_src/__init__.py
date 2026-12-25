@@ -28,43 +28,79 @@ from pathlib import Path
 
 _PLUGIN = Path(__file__).resolve().parent.parent   # ok_coco_battle/
 _MIRROR = _PLUGIN / 'src_mirror' / 'src'           # coco 引擎镜像（优先）
-_HOST = _PLUGIN.parent.parent / 'src'              # 宿主 working/src（兜底）
+_LOCAL = Path(__file__).resolve().parent           # 插件自有 coco_src 桥接模块（如 combat_tasks.py）
+_HOST = _PLUGIN.parent.parent / 'src'              # 宿主 working/src（仅白名单模块兜底）
 
-# 搜索路径：镜像在前（coco 引擎生效），宿主目录兜底（镜像缺的文件回落宿主原版）
-__path__ = [str(_MIRROR)]
-if _HOST.is_dir():
-    __path__.append(str(_HOST))
+# 搜索路径：镜像 / 本地桥接在前（coco 引擎生效）。宿主 src 只在白名单里按需解析，
+# 不再把宿主目录挂进 coco_src.__path__ —— 否则缺角色/缺任务时会静默混入 ok-ww 的类。
+__path__ = [str(_MIRROR), str(_LOCAL)]
+
+# 允许从宿主 src 兜底的非战斗基础设施模块（coco-ww 镜像里本就没有的框架胶水）。
+# 角色、战斗任务、Boss 选择等战斗层缺文件时必须报错，禁止回退宿主版本。
+_HOST_FALLBACK_ALLOWED = frozenset({
+    'Labels',
+    'scene',
+    'scene/WWScene',
+    'task/WWOneTimeTask',
+    'task/task_icons',
+})
+_LOCAL_ROOTS = (_MIRROR, _LOCAL)
 
 
 class _CocoSrcFinder:
-    """coco_src.* 统一解析：镜像优先，宿主原版兜底（含任意层级的包）。"""
+    """coco_src.* 统一解析：镜像优先，本地桥接其次，白名单基础设施宿主兜底。"""
 
     @staticmethod
-    def find_spec(fullname, path=None, target=None):
+    def _probe(root, rel):
+        candidate = root / rel
+        pkg_init = candidate / '__init__.py'
+        mod_file = candidate.with_suffix('.py') if candidate.suffix != '.py' else candidate
+        return pkg_init, mod_file, candidate
+
+    @classmethod
+    def find_spec(cls, fullname, path=None, target=None):
         if not fullname.startswith('coco_src.'):
             return None
         rel = fullname[len('coco_src.'):].replace('.', '/')
         file_spec = None
         search = []
-        for root in (_MIRROR, _HOST):
-            candidate = root / rel
-            pkg_init = candidate / '__init__.py'
-            mod_file = candidate.with_suffix('.py') if candidate.suffix != '.py' else candidate
+        for root in _LOCAL_ROOTS:
+            pkg_init, mod_file, candidate = cls._probe(root, rel)
             if pkg_init.is_file() or candidate.is_dir():
                 search.append(str(candidate))
                 if file_spec is None and pkg_init.is_file():
                     file_spec = pkg_init
             elif mod_file.is_file() and file_spec is None:
                 file_spec = mod_file
-        if not search and file_spec is None:
+        if file_spec is not None or search:
+            if file_spec is not None:
+                spec = importlib.util.spec_from_file_location(fullname, file_spec)
+            else:
+                spec = importlib.machinery.ModuleSpec(fullname, None, is_package=True)
+            if search:
+                spec.submodule_search_locations = search
+            return spec
+        if rel in _HOST_FALLBACK_ALLOWED and _HOST.is_dir():
+            pkg_init, mod_file, candidate = cls._probe(_HOST, rel)
+            if pkg_init.is_file() or candidate.is_dir():
+                if pkg_init.is_file():
+                    spec = importlib.util.spec_from_file_location(fullname, pkg_init)
+                else:
+                    spec = importlib.machinery.ModuleSpec(fullname, None, is_package=True)
+                spec.submodule_search_locations = [str(candidate)]
+                return spec
+            if mod_file.is_file():
+                return importlib.util.spec_from_file_location(fullname, mod_file)
             return None
-        if file_spec is not None:
-            spec = importlib.util.spec_from_file_location(fullname, file_spec)
-        else:
-            spec = importlib.machinery.ModuleSpec(fullname, None, is_package=True)
-        if search:
-            spec.submodule_search_locations = search
-        return spec
+        if _HOST.is_dir():
+            pkg_init, mod_file, candidate = cls._probe(_HOST, rel)
+            if candidate.is_dir() or mod_file.is_file() or pkg_init.is_file():
+                raise ModuleNotFoundError(
+                    'COCO 引擎镜像缺少模块 coco_src.%s：已禁止回退宿主 src（避免 coco 战斗层混用 ok-ww 角色/任务）'
+                    % rel.replace('/', '.'),
+                    name=fullname,
+                )
+        return None
 
 
 def _install_finder():
@@ -104,6 +140,38 @@ def _register_manifest_tasks():
 
 
 _register_manifest_tasks()
+
+
+def _register_host_combat_provider() -> str:
+    """向 OKWW-GB 宿主注册战斗提供者：插件启用时由 coco 任务接管自动战斗/刷4C。
+
+    宿主只认通用契约（ok.core.plugins.register_combat_provider）；旧宿主没有该接口时
+    静默跳过（插件任务仍可在自己的页签里用）。插件停用/卸载后宿主按 namespace 自动
+    还原原生任务，不需要插件反向操作。
+    """
+    try:
+        from ok.core.plugins import register_combat_provider
+    except Exception:
+        return 'no-host-api'
+    try:
+        register_combat_provider({
+            'namespace': 'ok_coco_battle',
+            'replaces': {
+                'AutoCombatTask': ('coco_src.combat_tasks', 'AutoCombatTask'),
+                'FarmEchoTask': ('coco_src.combat_tasks', 'FarmEchoTask'),
+            },
+        })
+        return 'ok'
+    except Exception as error:  # noqa: BLE001
+        try:
+            from ok import Logger
+            Logger.get_logger(__name__).error(f'战斗提供者注册失败 {error}')
+        except Exception:
+            pass
+        return f'failed({type(error).__name__})'
+
+
+_HOST_COMBAT_PROVIDER = _register_host_combat_provider()
 
 
 def register_keybar_basic_settings(global_config=None) -> str:

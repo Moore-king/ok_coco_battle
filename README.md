@@ -14,9 +14,11 @@
 - 本项目接替群友 [xiancil/ok_coco_battle](https://github.com/xiancil/ok_coco_battle)
   （v1.1.0）继续维护更新；2.0.0 起适配 OKWW-GB v3.8.30.21+ 宿主架构，
   上游 1.1.0 的 settings.json 开关设计已废弃；
-- **持续适配 OKWW-GB 更新**：随 OKWW-GB 宿主版本演进一步步适配（含内置副本同步；当前适配 OKWW-GB v4.0.1.12），
+- **持续适配 OKWW-GB 更新**：随 OKWW-GB 宿主版本演进一步步适配（含内置副本同步；当前适配 OKWW-GB v4.0.1.13），
   是 coco 战斗 / 打本能力在 OKWW-GB 上的长期维护形态；原独立整合包 coco-ww-GB
   已于 2026-12-24 停更，相关功能请使用本插件；
+- **v3.0.0 起自动战斗 / 刷 4C 声骸也由本插件的 COCO 引擎任务接管**（宿主原生同名任务让位，
+  插件停用自动还原）；任务名称、入口位置与原有配置保持不变。
 - 插件化改造方法（纯插件架构、命名空间隔离、用户数据与代码分离、
   合规打包与发布）参考 [okwwgb-plugin-guide 插件开发手册](https://github.com/Moore-king/okwwgb-plugin-guide)。
 
@@ -24,8 +26,9 @@
 
 ```
 ok_coco_battle/
-├── manifest.json          # 插件清单（3 个打本任务 + 1 个触发任务「跑轴记录」+ 4 个页签）
-├── coco_src/__init__.py   # 私有命名空间入口（别名包 finder：镜像优先 + 宿主兜底）
+├── manifest.json          # 插件清单（自动战斗/刷4C + 3 个打本任务 + 触发任务「跑轴记录」+ 4 个页签）
+├── coco_src/__init__.py   # 私有命名空间入口（别名包 finder：镜像优先 + 桥接层 + 基础设施宿主兜底）
+├── coco_src/combat_tasks.py # 自动战斗/刷4C 包装类（独立配置 + 「限时提前开放」兼容）
 ├── src_mirror/src/        # coco 战斗引擎镜像（含 keybar 悬浮按键框、角色文件已补齐）
 ├── HomeTab.py             # 首页
 ├── DashboardTab.py        # 详细面板

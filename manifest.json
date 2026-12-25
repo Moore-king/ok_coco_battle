@@ -1,8 +1,16 @@
 {
   "file_name": "ok_coco_battle",
   "script_name": "COCO 战斗与打本",
-  "version": "2.8.0",
+  "version": "3.0.0",
   "tasks": [
+    [
+      "coco_src.combat_tasks",
+      "AutoCombatTask"
+    ],
+    [
+      "coco_src.combat_tasks",
+      "FarmEchoTask"
+    ],
     [
       "coco_src.task.TowerTask",
       "TowerTask"

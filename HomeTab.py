@@ -176,7 +176,7 @@ FARM = 'farm'
 
 ONETIME_PAGES = (
 
-    OnetimePage(FARM, '刷4C', '刷4C声骸', '刷4C', 'layers', '开始刷', 'coco_src.task.FarmEchoTask', 'FarmEchoTask'),
+    OnetimePage(FARM, '刷4C', '刷4C声骸', '刷4C', 'layers', '开始刷', 'coco_src.combat_tasks', 'FarmEchoTask'),
 
     OnetimePage('tower', '深塔', '自动深塔', '自动深塔', 'gamepad', '开始深塔', 'coco_src.task.TowerTask', 'TowerTask'),
 
@@ -2323,70 +2323,35 @@ class HomeTab(QWidget):
 
 
     def _task(self, module, name):
+        """严格解析插件任务：只认 coco_src / 插件命名空间里的类，不回退宿主同名任务。
 
+        v3.0.0 起，自动战斗/刷4C由 coco 引擎任务（coco_src.combat_tasks 包装类）接管；
+        TaskManager 的战斗提供者已把宿主 src.task.AutoCombatTask / FarmEchoTask 原地
+        换成它们。若按类名回退宿主任务，coco 队伍宏会跑在 ok-ww 角色上（AttributeError）。
+        """
         executor = self._executor()
-
         if executor is None:
-
             return None
-
         try:
-
             cls = getattr(__import__(module, fromlist=[name]), name)
-
-            task = executor.get_task_by_class(cls)
-
-            if task is not None:
-
-                return task
-
-        except Exception:
-
-            pass
-
-        # OKWW-GB 宿主任务以 src.task.<Name> 注册，而 coco_src 镜像/兜底导入的类对象
-
-        # 模块名不同，get_task_by_class 按 (module, qualname) 匹配取不到；按类名回退
-
-        # （宿主与插件任务重名时，宿主只会注册一份；Tower/Matrix/Wastes 仅插件注册）。
-
-        getter = getattr(executor, 'get_task_by_class_name', None)
-
-        if callable(getter):
-
-            try:
-
-                task = getter(name)
-
-                if task is not None:
-
-                    return task
-
-            except Exception:
-
-                pass
-
-        for task in list(getattr(executor, 'onetime_tasks', None) or []) + list(getattr(executor, 'trigger_tasks', None) or []):
-
-            if type(task).__name__ == name:
-
-                return task
-
+        except Exception as error:
+            logger.error(f'主页: 解析任务类失败 {module}.{name}: {error}')
+            return None
+        task = executor.get_task_by_class(cls)
+        if task is not None:
+            return task
+        # 重载/命名空间别名后类对象可能不是同一个，但 module + qualname 仍一致；只接受同源类
+        for candidate in list(getattr(executor, 'onetime_tasks', None) or []) + list(getattr(executor, 'trigger_tasks', None) or []):
+            if (type(candidate).__module__, type(candidate).__qualname__) == (cls.__module__, cls.__qualname__):
+                return candidate
+        logger.warning(f'主页: 未找到 coco 任务 {module}.{name}（插件未加载或任务注册失败）')
         return None
 
-
-
     def _auto_task(self):
-
-        return self._task('coco_src.task.AutoCombatTask', 'AutoCombatTask')
-
-
+        return self._task('coco_src.combat_tasks', 'AutoCombatTask')
 
     def _farm_task(self):
-
-        return self._task('coco_src.task.FarmEchoTask', 'FarmEchoTask')
-
-
+        return self._task('coco_src.combat_tasks', 'FarmEchoTask')
 
     def _onetime_task(self, page):
 

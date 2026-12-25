@@ -1,0 +1,200 @@
+"""OKWW-GB 宿主桥：coco 引擎的「自动战斗」「刷4C声骸」任务包装。
+
+coco-ww 的 src_mirror 任务直接以 coco_src 命名空间运行，但宿主 ok-ww 自己的
+src.task.AutoCombatTask / src.task.FarmEchoTask 用的是另一套角色实现。若插件不
+注册自己的任务，HomeTab 会回退到宿主任务，把 coco 队伍宏塞进 ok-ww 角色 → 崩。
+
+这里做三件事：
+1. 继承 coco 镜像任务类，保持类名仍是 AutoCombatTask / FarmEchoTask，让
+   `-t 任务名` 与任务页索引顺序和宿主一致；TaskManager 的战斗提供者把宿主原生
+   同名任务原地换成这两个插件任务（插件停用自动还原宿主任务）。
+2. 配置存独立的 configs/CocoAutoCombatTask.json / CocoFarmEchoTask.json，不与
+   宿主同名任务共用一份配置（宿主配置类名就是文件名）。
+3. 首次创建时从宿主旧配置 AutoCombatTask.json / FarmEchoTask.json 迁移两边兼容的
+   键（类型一致才迁，旧文件不动），已存在的 coco 配置不覆盖。
+4. 刷4C 补回「限时提前开放」处理（宿主 v4.0.1.11 已修，coco 镜像 v2.0.10 尚无）：
+   点「直接挑战」后先弹的剧情确认提示要点掉；讨伐强敌确认后可能直接加载进副本、
+   跳过地图和编队界面；素材获取列表还开着时不能用地图/队伍界面特征误判。
+   不改 src_mirror（镜像只跟上游），全部落在本桥接层。
+"""
+import os
+import re
+
+from ok import Logger
+from ok.util.config import Config
+from ok.util.file import get_relative_path, read_json_file
+
+from coco_src.task.AutoCombatTask import AutoCombatTask as _CocoAutoCombatTask
+from coco_src.task.FarmEchoTask import FarmEchoTask as _CocoFarmEchoTask
+from coco_src.task.task_icons import task_icon
+
+logger = Logger.get_logger(__name__)
+
+# 点完 Boss 行按钮后：讨伐强敌「限时提前开放」首领确认剧情提示后直接加载进副本，
+# 跳过地图和编队界面——用它把「已直达副本」与普通 True/False 区分开。
+DIRECT_REALM = object()
+EARLY_TRAVEL_TEXT = '提前到达目标位置可能影响剧情体验是否确认前往'
+TEAM_SCREEN_FEATURES = ('team_start_challenge', 'team_close')
+
+
+def _config_path(name):
+    return get_relative_path(Config.config_folder, f'{name}.json')
+
+
+def _compatible(default, value):
+    """只迁移类型兼容的值（bool 与 int/float 不混，避免 _enabled 被当数字/字符串）。"""
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        if isinstance(default, int) and not isinstance(value, int):
+            return float(value).is_integer()
+        return True
+    return isinstance(value, type(default))
+
+
+def _coerce(default, value):
+    if isinstance(default, float) and isinstance(value, int) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(default, int) and isinstance(value, float) and not isinstance(value, bool):
+        return int(value)
+    return value
+
+
+def _load_plugin_config(task, config_name, legacy_name):
+    target_path = _config_path(config_name)
+    legacy_path = _config_path(legacy_name)
+    first_load = not os.path.exists(target_path)
+    config = Config(config_name, task.default_config, validator=task.validate)
+    if first_load:
+        legacy = read_json_file(legacy_path)
+        if isinstance(legacy, dict):
+            migrated = []
+            for key, value in legacy.items():
+                if key not in task.default_config:
+                    continue
+                if not _compatible(task.default_config[key], value):
+                    continue
+                value = _coerce(task.default_config[key], value)
+                if config.get(key) != value:
+                    config[key] = value
+                migrated.append(key)
+            if migrated:
+                logger.info(f'migrated legacy config {legacy_name} -> {config_name}: '
+                            f"{', '.join(sorted(migrated))}")
+    task.config = config
+
+
+class AutoCombatTask(_CocoAutoCombatTask):
+    """coco 引擎自动战斗（宿主战斗提供者替换 src.task.AutoCombatTask）。"""
+
+    COCO_CONFIG_NAME = 'CocoAutoCombatTask'
+    LEGACY_CONFIG_NAME = 'AutoCombatTask'
+
+    def load_config(self):
+        _load_plugin_config(self, self.COCO_CONFIG_NAME, self.LEGACY_CONFIG_NAME)
+
+
+class FarmEchoTask(_CocoFarmEchoTask):
+    """coco 引擎刷4C声骸（宿主战斗提供者替换 src.task.FarmEchoTask）。"""
+
+    COCO_CONFIG_NAME = 'CocoFarmEchoTask'
+    LEGACY_CONFIG_NAME = 'FarmEchoTask'
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # 宿主原生刷4C归在 Daily Activities 分组；保持任务页分组一致
+        self.group_name = 'Daily Activities'
+        self.group_icon = task_icon('category-daily')
+        self._direct_realm = False
+
+    def load_config(self):
+        _load_plugin_config(self, self.COCO_CONFIG_NAME, self.LEGACY_CONFIG_NAME)
+
+    # ---- 「限时提前开放」兼容（宿主 v4.0.1.11 已修，coco 镜像 v2.0.10 尚无） ----
+
+    def _early_travel_confirm(self):
+        """识别「限时提前开放」首领的剧情提示，返回「确认」按钮框；不像/读不全返回 None。
+
+        必须同时满足：列表左「取消」按钮模板在、OCR 完整读到提示文案、左侧只有一个「取消」、
+        右侧只有一个「确认」。避免把结晶波片不足等其它双按钮弹窗当成它点掉。
+        """
+        if not self.find_one('claim_cancel_button_hcenter_vcenter'):
+            return None
+        message = ''.join(b.name for b in self.ocr(0.286, 0.438, 0.714, 0.527) or [])
+        if re.sub(r'[\s,，.。?？]', '', message) != EARLY_TRAVEL_TEXT:
+            return None
+        left = self.ocr(0.23, 0.59, 0.45, 0.67) or []
+        right = self.ocr(0.55, 0.59, 0.77, 0.67) or []
+        if len(left) == len(right) == 1 and left[0].name.strip() == '取消' and right[0].name.strip() == '确认':
+            return right[0]
+        return None
+
+    def _book_page_open(self):
+        # 素材获取列表还开着（弹窗/页面切换前）：boss_proceed 在列表页匹配度 ~0.99，而
+        # default_threshold=0.8 下 fast_travel_custom/remove_custom/team_close 会在列表页/弹窗误匹配。
+        return self.find_one('boss_proceed', threshold=0.9) is not None
+
+    def wait_after_book_click(self):
+        """点完「直接挑战/前往」后等目标界面；True=队伍/等级界面，False=地图传送。
+
+        覆盖上游镜像的 10 秒干等（v2.0.10 没有「限时提前开放」处理）：
+        - 「限时提前开放」首领点「直接挑战」会先弹「提前到达目标位置可能影响剧情体验，
+          是否确认前往？」，不点掉就永远等不到队伍界面（群友实测：点海维夏后界面仍停在
+          素材获取列表页，team_start_challenge 10 秒超时）；
+        - 确认后讨伐强敌可能直接加载进副本、跳过地图和编队界面（记 _direct_realm，
+          后续不再点等级/开启挑战）；
+        - 列表还开着时返回 None 继续等，不让地图/队伍特征在列表页误判。
+        其它传送模式（梦魇祓除等）仍走上游原逻辑。
+        """
+        mode = self.config.get('Teleport to Boss')
+        if mode not in ('Weekly Challenge', 'Boss Challenge'):
+            self._direct_realm = False
+            return super().wait_after_book_click()
+        direct = mode == 'Boss Challenge'
+        self._direct_realm = False
+        kind = getattr(self, 'book_button_kind', None)
+        features = (list(TEAM_SCREEN_FEATURES) if kind == 'challenge' else
+                    ['fast_travel_custom', 'gray_teleport', 'remove_custom', *TEAM_SCREEN_FEATURES])
+
+        def destination(check_story):
+            if check_story and self._early_travel_confirm():
+                return 'story'
+            if direct and self.in_team()[0] and self.in_realm():
+                return DIRECT_REALM
+            if self._book_page_open():
+                return None
+            feature = self.find_one(features, threshold=0.88)
+            if feature:
+                return feature.name
+
+        def wait(check_story):
+            return self.wait_until(lambda: destination(check_story), time_out=120 if direct else 20,
+                                   settle_time=0.5, raise_if_not_found=True)
+
+        state = wait(check_story=True)
+        if state == 'story':
+            self.next_frame()
+            button = self._early_travel_confirm()
+            if button:
+                self.log_info(self.tr('early access prompt: confirmed, heading to the boss'))
+                self.click(button, after_sleep=0.6)
+            state = wait(check_story=False)
+        if state is DIRECT_REALM:
+            logger.info('boss book: loaded directly into the boss arena')
+            self._direct_realm = True
+            return True
+        return state in TEAM_SCREEN_FEATURES
+
+    def click_configured_boss_level(self):
+        # 已直达副本：没有等级页可点
+        if self._direct_realm:
+            return None
+        return super().click_configured_boss_level()
+
+    def click_challenge_until_in_world(self, time_out=120, retry_interval=4):
+        # 已直达副本：不用再点「单人挑战/开启挑战」，直接当成功
+        if self._direct_realm:
+            return True
+        return super().click_challenge_until_in_world(time_out=time_out, retry_interval=retry_interval)

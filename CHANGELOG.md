@@ -1,5 +1,35 @@
 # CHANGELOG
 
+## 3.0.0（2026-12-26，战斗统一由 COCO 引擎接管 + 刷4C「限时提前开放」兼容）
+
+**自动战斗 / 刷4C 改由 coco 引擎任务接管**
+
+- 新增 `coco_src/combat_tasks.py`：`AutoCombatTask` / `FarmEchoTask` 包装类（继承 coco 镜像任务，
+  类名保持不变，`-t 任务名` 与任务页顺序和宿主一致），配置存独立的
+  `configs/CocoAutoCombatTask.json` / `CocoFarmEchoTask.json`，首次创建时从宿主旧配置
+  `AutoCombatTask.json` / `FarmEchoTask.json` 迁移类型兼容的键（旧文件不动、已有 coco 配置不覆盖）；
+- 插件加载时向宿主注册**战斗提供者**（`ok.core.plugins.register_combat_provider`，通用契约，
+  宿主不 import 插件）：宿主 `TaskManager` 把原生 `src.task.AutoCombatTask`(trigger) /
+  `src.task.FarmEchoTask`(onetime) 原地换成这两个 coco 任务；插件停用/卸载自动还原原生任务；
+  旧宿主没有该接口时静默跳过；
+- `coco_src/__init__.py`：战斗层（角色/战斗任务/Boss 选择）缺模块时**明确报错**，不再静默回退宿主
+  `src`（避免 coco 队伍宏跑在 ok-ww 角色上）；仅 `Labels`/`scene`/`task/WWOneTimeTask`/`task_icons`
+  等基础设施允许宿主兜底；新增本地桥接目录 `_LOCAL`（`coco_src/combat_tasks.py`）；
+- `HomeTab._task()` 改为严格解析 `coco_src.combat_tasks`，自动战斗/刷4C 卡片不再按类名回退宿主同名任务；
+- `manifest.json` 注册 coco 自动战斗与刷4C任务。
+
+**刷4C「限时提前开放」兼容（补回宿主 v4.0.1.11 已有、coco 镜像 v2.0.10 缺失的处理）**
+
+- 点「直接挑战」后先弹的「提前到达目标位置可能影响剧情体验，是否确认前往？」现在会被识别并点确认
+  （四项全中才点：取消按钮模板在 + OCR 读到完整提示文案 + 左侧仅一个「取消」+ 右侧仅一个「确认」）；
+  修复前表现为：界面一直停在素材获取首领列表页，`team_start_challenge` 10 秒超时后报「传送到首领失败」；
+- 讨伐强敌确认后可能**直接加载进副本**、跳过地图与编队界面：识别后不再点等级页/「开启挑战」；
+- 素材获取列表还开着时不再用地图/队伍界面特征误判（`boss_proceed` 阈值 0.9 挡住）；
+- 只改桥接层，**不改 `src_mirror` 镜像**（镜像仍只跟上游 coco-ww）；其它传送模式（梦魇祓除等）走上游原逻辑。
+
+**测试**：`tests/test_combat_tasks.py` 17 项（包装类/配置迁移/finder 回退/provider 注册 + 新增 11 项
+提前开放处理：剧情确认、直达副本、列表页不误判、地图入口、周本、其它模式回退、标志位复位、弹窗识别四项）。
+
 ## 2.8.0（2026-12-25，悬浮按键框设置补进宿主设置页「游戏」）
 
 - **补上设置页入口（对齐原版 coco-ww）**：插件加载时（`TaskManager` 初始化、主窗口/设置页构建前）
