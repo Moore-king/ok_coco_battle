@@ -1,7 +1,8 @@
 # ok_coco_battle — COCO 战斗引擎桥接插件
 
 把 coco-ww 的战斗引擎与打本体系以**插件**形式接入 OKWW-GB：
-深塔 / 矩阵 / 海墟自动打本走 coco 战斗引擎，其余任务与宿主文件零改动。
+自动战斗 / 刷 4C 声骸 / 深塔 / 矩阵 / 海墟统一走 coco 战斗引擎；插件自身不改宿主文件，
+宿主侧适配以 `OKWW-GB/tools/host_patches` 登记（15 条）并随其升级自动重打。
 
 **准则：不动原版 ok-ww 任何文件。** 插件代码全部走 `coco_src.*` 私有命名空间
 （自带镜像优先、宿主原版兜底），宿主对插件的启停通过插件管理页控制，
@@ -10,6 +11,7 @@
 ## 项目来源与维护
 
 - 相对原版 coco-ww 做了哪些适配改动：见 [docs/适配改动总账.md](docs/适配改动总账.md)
+- 三条更新线（ok-ww→OKWW-GB、coco-ww→本插件、本插件适配宿主）SOP 与宿主契约面：见 [docs/上游同步与宿主适配.md](docs/上游同步与宿主适配.md)
 
 - 本项目接替群友 [xiancil/ok_coco_battle](https://github.com/xiancil/ok_coco_battle)
   （v1.1.0）继续维护更新；2.0.0 起适配 OKWW-GB v3.8.30.21+ 宿主架构，
@@ -18,7 +20,8 @@
   是 coco 战斗 / 打本能力在 OKWW-GB 上的长期维护形态；原独立整合包 coco-ww-GB
   已于 2026-12-24 停更，相关功能请使用本插件；
 - **v3.0.0 起自动战斗 / 刷 4C 声骸也由本插件的 COCO 引擎任务接管**（宿主原生同名任务让位，
-  插件停用自动还原）；任务名称、入口位置与原有配置保持不变。
+  插件停用自动还原）；任务名称、入口位置与原有配置保持不变；v3.0.1 起刷 4C 设置页隐藏 3 个旧序号项
+  （按 Boss 名字选，旧配置自动换算/外文兜底保留），新增 `tools/sync_upstream.py` 上游镜像同步预检。
 - 插件化改造方法（纯插件架构、命名空间隔离、用户数据与代码分离、
   合规打包与发布）参考 [okwwgb-plugin-guide 插件开发手册](https://github.com/Moore-king/okwwgb-plugin-guide)。
 
@@ -35,6 +38,8 @@ ok_coco_battle/
 ├── EndgameTab.py          # 自动打本（深塔/矩阵/海墟）
 ├── AxisRecorderTab.py     # 跑轴复盘入口
 ├── coco_finder.py         # （遗留存档，2.0 起停用，保留仅供参考）
+├── docs/上游同步与宿主适配.md # 上游同步/宿主契约/发版闸门
+├── tools/sync_upstream.py # coco-ww src → src_mirror 同步预检（tools/ 不进插件包）
 └── README.md
 ```
 

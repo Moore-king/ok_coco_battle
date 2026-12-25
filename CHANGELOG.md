@@ -12,7 +12,7 @@
   adapted 文件只报告不覆盖，人工三方合并）；
 - 新增 `tests/test_host_contract.py`（宿主契约冒烟 5 项）：OKWW-GB 升级 ok-ww 后先跑，检查
   战斗提供者 API / TaskManager 钩子 / 插件开关/导入 API / ConfigForm hidden 支持 /
-  ImportedTaskTab 无重复分组页签且分区按内容收紧不拉伸留白（主任务页维持原布局）；新增 `tests/test_sync_upstream.py` 4 项；
+  ImportedTaskTab 无重复分组页签且分区按内容收紧不拉伸留白（主任务页维持原布局）；新增 `tests/test_sync_upstream.py` 5 项；
 - `tests/test_combat_tasks.py` +2（隐藏标记 + 旧序号键仍保留给换算/外文兜底）；
 - 文档：新增 `docs/上游同步与宿主适配.md`（三条更新线 SOP + 宿主契约面 + 发版闸门）。
 

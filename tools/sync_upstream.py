@@ -26,10 +26,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MIRROR = ROOT / 'src_mirror' / 'src'
 
-# 本地自有（上游没有对应文件），mirror-only 里不当作异常列出
+# 上游 v2.0.10 对照核对（2026-12-26）后固化的两个已知集合：
+# - NOT_MIRRORED：上游有、插件镜像故意不收（宿主运行库兜底 / 插件自带页签替代 GUI / 桌面与导出入口）
+# - LOCAL_ONLY：镜像有、上游没有（包 __init__ + 群友 xiancil 搬运的未注册旧任务，总账登记保留）
+# 两边都不在集合里的新增/独有文件才报为 upstream-new / mirror-only 要人确认。
+NOT_MIRRORED = {
+    'Labels.py', '__init__.py', 'desktop_shortcut.py', 'game_launcher.py', 'log_export.py',
+    'task/MouseResetTask.py', 'task/WWOneTimeTask.py', 'task/process_feature.py', 'task/task_icons.py',
+    'scene/WWScene.py',
+    'gui/CharacterCodeTab.py', 'gui/DashboardTab.py', 'gui/EndgameTab.py', 'gui/HomeTab.py', 'gui/LogExport.py',
+}
+
 LOCAL_ONLY = {
-    'char/TeamDetails.py', 'char/TeamVariants.py', 'char/Workshop.py',
-    'char/builtin_code_history.json',
+    'char/TeamDetails.py', 'char/TeamVariants.py', 'char/Workshop.py', 'char/builtin_code_history.json',
+    'char/__init__.py', 'combat/__init__.py', 'task/__init__.py',
+    'task/BaseCombatTaskOk.py', 'task/DailyTask.py', 'task/DiagnosisTask.py', 'task/DomainTask.py',
+    'task/FarmMapTask.py', 'task/FiveToOneTask.py', 'task/MultiAccountConfigTask.py',
+    'task/MultiAccountDailyTask.py', 'task/NightmareNestTask.py', 'task/RahaiBlocksTask.py', 'task/TacetTask.py',
 }
 
 _LINE_IMPORT_SRC = re.compile(r'(?m)^([ \t]*)import[ \t]+src[ \t]*$')
@@ -68,12 +81,14 @@ def build_report(upstream_src, mirror=MIRROR):
     up = _py_files(upstream_src)
     local = _py_files(mirror)
     report = {'clean': [], 'upstream_new': [], 'adapted': [], 'mirror_only': [],
-              'known_local_only': [], 'upstream_files': len(up), 'mirror_files': len(local)}
+              'known_local_only': [], 'known_upstream_skipped': [],
+              'upstream_files': len(up), 'mirror_files': len(local)}
     for rel, path in sorted(up.items()):
         expected = rewrite_namespace(path.read_text(encoding='utf-8-sig'))
         target = mirror / rel
         if rel not in local:
-            report['upstream_new'].append(rel)
+            (report['known_upstream_skipped'] if rel in NOT_MIRRORED
+             else report['upstream_new']).append(rel)
             continue
         actual = _normalize(target.read_text(encoding='utf-8-sig'))
         if actual == expected:
@@ -130,7 +145,8 @@ def main(argv=None):
     else:
         print(f"上游文件 {report['upstream_files']} / 镜像文件 {report['mirror_files']}")
         print(f"clean {len(report['clean'])} | upstream-new {len(report['upstream_new'])} | "
-              f"adapted {len(report['adapted'])} | mirror-only {len(report['mirror_only'])}")
+              f"adapted {len(report['adapted'])} | mirror-only {len(report['mirror_only'])} | "
+              f"已知不镜像 {len(report['known_upstream_skipped'])}")
         for label, key in (('新增(可 --apply)', 'upstream_new'), ('需人工三方合并', 'adapted'),
                            ('镜像独有(待确认)', 'mirror_only')):
             for rel in report[key]:

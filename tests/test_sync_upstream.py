@@ -78,6 +78,21 @@ class SyncUpstreamTest(unittest.TestCase):
             self.assertIn('+', diff)
             self.assertIn('# GB adapter', diff)
 
+    def test_known_excluded_files_are_not_flagged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            up, up_src, mirror = self._tree(tmp, {
+                'Labels.py': 'x = 1\n',
+                'gui/HomeTab.py': 'x = 1\n',
+            }, {
+                'char/__init__.py': '',
+                'task/TacetTask.py': 'x = 1\n',
+            })
+            report = self.sync.build_report(up_src, mirror)
+            self.assertEqual(report['upstream_new'], [])
+            self.assertEqual(sorted(report['known_upstream_skipped']), ['Labels.py', 'gui/HomeTab.py'])
+            self.assertEqual(report['mirror_only'], [])
+            self.assertEqual(sorted(report['known_local_only']), ['char/__init__.py', 'task/TacetTask.py'])
+
     def test_upstream_src_accepts_repo_root_or_src(self):
         with tempfile.TemporaryDirectory() as tmp:
             up, up_src, _mirror = self._tree(tmp, {'a.py': 'x = 1\n'}, {})
