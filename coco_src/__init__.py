@@ -104,3 +104,40 @@ def _register_manifest_tasks():
 
 
 _register_manifest_tasks()
+
+
+def register_keybar_basic_settings(global_config=None) -> str:
+    """把悬浮按键框开关/位置挂进宿主设置页「游戏」分组（Basic Options）。
+
+    上游 coco-ww 在 config.py 里静态调用 keybar.add_settings(basic)；OKWW-GB 不在宿主
+    config.py 里写插件设置，改为插件加载时（TaskManager 初始化、主窗口/设置页构建之前）
+    把两个键补进宿主已创建的 Basic Options ConfigOption 与 Config 实例，设置页即出现
+    「悬浮按键框」开关与「按键框位置」下拉（位置随开关显示），存宿主用户配置。
+    """
+    try:
+        from ok import og
+        from coco_src.keybar import PLACE, SHOW, add_settings
+        gc = global_config if global_config is not None else getattr(og, 'global_config', None)
+        if gc is None:
+            return 'no-global-config'
+        option = (getattr(gc, 'config_options', {}) or {}).get('Basic Options')
+        config = (getattr(gc, 'configs', {}) or {}).get('Basic Options')
+        if option is None or config is None:
+            return 'no-basic-options'
+        if not getattr(option, '_keybar_settings_added', False):
+            add_settings(option)
+            option._keybar_settings_added = True
+        for key, default in ((SHOW, False), (PLACE, '上方')):
+            if key not in config:
+                config[key] = default
+        return 'ok'
+    except Exception as error:  # noqa: BLE001
+        try:
+            from ok import Logger
+            Logger.get_logger(__name__).error(f'keybar 设置注册失败 {error}')
+        except Exception:
+            pass
+        return f'failed({type(error).__name__})'
+
+
+_KEYBAR_SETTINGS_REGISTERED = register_keybar_basic_settings()

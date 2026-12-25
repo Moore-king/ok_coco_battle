@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 2.8.0（2026-12-25，悬浮按键框设置补进宿主设置页「游戏」）
+
+- **补上设置页入口（对齐原版 coco-ww）**：插件加载时（`TaskManager` 初始化、主窗口/设置页构建前）
+  由 `coco_src.register_keybar_basic_settings()` 把 `悬浮按键框` 开关与 `按键框位置` 下拉注册进宿主
+  `Basic Options`（`add_settings` 同上游：分组 `Game`、说明「战斗时在游戏画面上显示当前角色这一段按哪些键」、
+  `sub_configs: {True: [按键框位置]}` 打开才显示位置、位置选项 上方/下方）；存宿主
+  `configs/Basic Options.json`（不再存插件 `configs/HomeTab.json`）；
+- 首页「自动战斗」卡片上的「悬浮按键框」开关与「按键框位置」按钮改为读写同一份 Basic Options 配置，
+  与设置页同源；`_PluginKeyBarConfig` 读取 Basic Options；
+- 升级迁移：首次加载时把旧 `HomeTab.json` 里的 `Keybar Show`/`Keybar Place` 一次性迁移到 Basic Options
+  （旧键由新默认配置自动丢弃）；之后 `HomeTab.json` 只剩背景图与自动打本页签状态；
+- 宿主兼容：不修改宿主 `config.py`，仅运行时在宿主已创建的 Basic Options 配置对象上补键；插件停用/未加载时
+  不注册；
+- 测试：`tests/test_keybar.py` 新增 3 项（注册默认值/分组/下拉选项与 `sub_configs`、幂等且保留用户值、
+  无宿主 Basic Options 时安全返回）；隔离宿主 E2E 断言改为校验 Basic Options 落盘与设置项元数据。
+
 ## 2.7.0（2026-12-25，工坊三源联动对齐 + 自动打本切换提速）
 
 **工坊三源并集与下载兜底（`src_mirror/src/char/Workshop.py` 重写）**

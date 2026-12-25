@@ -103,9 +103,9 @@ BG_KEY = 'Background Image'
 
 PAGE_KEY = 'Onetime Page'  # 右卡停在哪个页签
 
-KEYBAR_SHOW_KEY = 'Keybar Show'  # 悬浮按键框开关（存插件自己的 HomeTab 配置，不动宿主 Basic Options）
+KEYBAR_SHOW_KEY = 'Keybar Show'  # v2.6.0~2.7.0 旧配置键（仅用于一次性迁移到宿主 Basic Options）
 
-KEYBAR_PLACE_KEY = 'Keybar Place'  # 按键框位置：上方/下方
+KEYBAR_PLACE_KEY = 'Keybar Place'  # 同上
 
 BG_FILE_STEM = 'home_background'  # 选的图复制成 configs/home_background.<后缀>, 原图挪走了也不丢
 # 包内置默认背景（v3.8.31.07）——用户未上传时回退用。绝对路径：Qt 的 QImage
@@ -1299,9 +1299,33 @@ class ToggleRow(QPushButton):
 
 
 
+def _keybar_basic_options():
+    """宿主 Basic Options 配置（设置页「游戏」里的 悬浮按键框 / 按键框位置）。"""
+    try:
+        gc = getattr(og, 'global_config', None)
+        if gc is not None:
+            return gc.get_config('Basic Options')
+    except Exception:
+        logger.debug('读取宿主 Basic Options 失败', exc_info=True)
+    return None
+
+
+def _read_legacy_keybar_config():
+    """读 v2.6.0~2.7.0 存在 configs/HomeTab.json 的旧开关/位置（升级迁移用）。"""
+    try:
+        import json
+        import os
+        folder = getattr(Config, 'config_folder', 'configs')
+        with open(os.path.join(folder, CONFIG_NAME + '.json'), encoding='utf-8') as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 class _PluginKeyBarConfig:
 
-    """把插件的 HomeTab 配置适配成 keybar 需要的 .get(键) 接口（不写宿主 Basic Options）。"""
+    """把宿主 Basic Options 适配成 keybar 需要的 .get(键) 接口（与设置页「游戏」同一来源）。"""
 
     def __init__(self, home):
 
@@ -1317,17 +1341,32 @@ class _PluginKeyBarConfig:
 
             return default
 
+        basic = _keybar_basic_options()
+
+        if basic is not None and key in basic:
+
+            value = basic.get(key)
+
+            if key == SHOW:
+
+                return bool(value)
+
+            if key == PLACE:
+
+                return value if value in ('上方', '下方') else '上方'
+
+            return value
+
         if key == SHOW:
 
-            return bool(self._home.config.get(KEYBAR_SHOW_KEY, False))
+            return False if default is None else default
 
         if key == PLACE:
 
-            place = self._home.config.get(KEYBAR_PLACE_KEY) or '上方'
-
-            return place if place in ('上方', '下方') else '上方'
+            return '上方' if default is None else default
 
         return default
+
 
 
 
@@ -1363,7 +1402,11 @@ class HomeTab(QWidget):
 
         self.executor = None
 
-        self.config = Config(CONFIG_NAME, {BG_KEY: '', PAGE_KEY: FARM, KEYBAR_SHOW_KEY: False, KEYBAR_PLACE_KEY: '上方'})
+        legacy_keybar = _read_legacy_keybar_config()
+
+        self.config = Config(CONFIG_NAME, {BG_KEY: '', PAGE_KEY: FARM})
+
+        self._migrate_legacy_keybar(legacy_keybar)
 
         self._key_bar = None
 
@@ -2991,6 +3034,44 @@ class HomeTab(QWidget):
 
     # --- 悬浮按键框（keybar） -------------------------------------------------------------
 
+    def _migrate_legacy_keybar(self, legacy):
+
+        try:
+
+            if not isinstance(legacy, dict):
+
+                return
+
+            has_show = KEYBAR_SHOW_KEY in legacy
+
+            has_place = KEYBAR_PLACE_KEY in legacy
+
+            if not (has_show or has_place):
+
+                return
+
+            basic = _keybar_basic_options()
+
+            if basic is None:
+
+                return
+
+            from coco_src.keybar import PLACE, SHOW
+
+            if has_show and bool(legacy.get(KEYBAR_SHOW_KEY)) and not bool(basic.get(SHOW, False)):
+
+                basic[SHOW] = True
+
+            place = legacy.get(KEYBAR_PLACE_KEY)
+
+            if has_place and place in ('上方', '下方') and basic.get(PLACE) in (None, ''):
+
+                basic[PLACE] = place
+
+        except Exception as e:
+
+            logger.error(f'主页: 迁移悬浮按键框旧配置出错 {e}')
+
     def _ensure_key_bar(self):
 
         if self._key_bar is not None:
@@ -3023,11 +3104,15 @@ class HomeTab(QWidget):
 
         try:
 
-            on = bool(self.config.get(KEYBAR_SHOW_KEY, False))
+            from coco_src.keybar import PLACE, SHOW
+
+            basic = _keybar_basic_options() or {}
+
+            on = bool(basic.get(SHOW, False))
 
             self.keybar_toggle.set_on(on)
 
-            place = self.config.get(KEYBAR_PLACE_KEY) or '上方'
+            place = basic.get(PLACE) or '上方'
 
             if place not in ('上方', '下方'):
 
@@ -3045,7 +3130,15 @@ class HomeTab(QWidget):
 
         try:
 
-            self.config[KEYBAR_SHOW_KEY] = not self.keybar_toggle.on
+            from coco_src.keybar import SHOW
+
+            basic = _keybar_basic_options()
+
+            if basic is None:
+
+                raise RuntimeError('Basic Options 不可用')
+
+            basic[SHOW] = not self.keybar_toggle.on
 
         except Exception as e:
 
@@ -3055,11 +3148,19 @@ class HomeTab(QWidget):
 
     def _on_keybar_place(self):
 
-        cur = self.config.get(KEYBAR_PLACE_KEY) or '上方'
-
         try:
 
-            self.config[KEYBAR_PLACE_KEY] = '下方' if cur == '上方' else '上方'
+            from coco_src.keybar import PLACE
+
+            basic = _keybar_basic_options()
+
+            if basic is None:
+
+                raise RuntimeError('Basic Options 不可用')
+
+            cur = basic.get(PLACE) or '上方'
+
+            basic[PLACE] = '下方' if cur == '上方' else '上方'
 
         except Exception as e:
 

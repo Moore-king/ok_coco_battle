@@ -904,5 +904,42 @@ class RowTest(unittest.TestCase):
         self.assertLess(spot[1], 60)
 
 
+class KeybarBasicSettingsTest(unittest.TestCase):
+    """悬浮按键框设置注册进宿主 Basic Options（设置页「游戏」）。"""
+
+    def _fake_gc(self, data=None):
+        option = SimpleNamespace(default_config={'Keep': True},
+                                 config_description={'Keep': 'keep'},
+                                 config_type={'Keep': {'group': 'Game'}})
+        config = dict(data or {})
+        return SimpleNamespace(config_options={'Basic Options': option},
+                               configs={'Basic Options': config}), option, config
+
+    def test_registers_group_visibility_and_defaults(self):
+        from coco_src import register_keybar_basic_settings
+        gc, option, config = self._fake_gc()
+        self.assertEqual(register_keybar_basic_settings(gc), 'ok')
+        self.assertEqual(option.default_config.get(SHOW), False)
+        self.assertEqual(option.default_config.get(PLACE), '上方')
+        self.assertEqual(option.config_description.get(SHOW), '战斗时在游戏画面上显示当前角色这一段按哪些键')
+        self.assertEqual(option.config_type[SHOW]['group'], 'Game')
+        self.assertEqual(option.config_type[SHOW]['sub_configs'], {True: [PLACE]})
+        self.assertEqual(option.config_type[PLACE]['type'], 'drop_down')
+        self.assertEqual(option.config_type[PLACE]['options'], ['上方', '下方'])
+        self.assertEqual((config.get(SHOW), config.get(PLACE)), (False, '上方'))
+
+    def test_idempotent_and_keeps_user_values(self):
+        from coco_src import register_keybar_basic_settings
+        gc, option, config = self._fake_gc({SHOW: True, PLACE: '下方'})
+        self.assertEqual(register_keybar_basic_settings(gc), 'ok')
+        self.assertEqual((config.get(SHOW), config.get(PLACE)), (True, '下方'))
+        self.assertEqual(register_keybar_basic_settings(gc), 'ok')
+        self.assertEqual((config.get(SHOW), config.get(PLACE)), (True, '下方'))
+
+    def test_no_host_config_is_safe(self):
+        from coco_src import register_keybar_basic_settings
+        self.assertEqual(register_keybar_basic_settings(SimpleNamespace(config_options={}, configs={})),
+                         'no-basic-options')
+
 if __name__ == '__main__':
     unittest.main()
