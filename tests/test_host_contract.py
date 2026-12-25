@@ -110,6 +110,20 @@ class HostContractTest(unittest.TestCase):
                 try:
                     keys = list(page.filter_tabs.keys())
                     self.assertEqual(keys, ['all'], keys)
+                    # 插件任务页任务少：分区按内容高度收紧（不拉伸填满整列留白），底部 stretch 吸收空白
+                    onetime = page.onetime_section
+                    self.assertEqual(onetime.maximumHeight(),
+                                     onetime.content_height() + onetime.header.height() + 2)
+                    self.assertEqual(page.list_column.stretch(2), 1)
+                    # 主任务页维持原布局（一次性任务区占满剩余高度）
+                    og.task_manager = None
+                    og.executor = SimpleNamespace(onetime_tasks=[task], trigger_tasks=[])
+                    from ok.ui.qt.tasks.tasks_page import TasksPage
+                    main_page = TasksPage(title='Tasks')
+                    try:
+                        self.assertEqual(main_page.onetime_section.maximumHeight(), 16777215)
+                    finally:
+                        main_page.deleteLater()
                 finally:
                     page.deleteLater()
             finally:
