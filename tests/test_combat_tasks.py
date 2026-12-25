@@ -107,6 +107,29 @@ class ConfigMigrationTest(unittest.TestCase):
                 Config.config_folder = 'configs'
 
 
+class LegacySerialSettingsTest(unittest.TestCase):
+
+    def test_hide_legacy_serial_settings_sets_hidden_and_keeps_others(self):
+        task = SimpleNamespace(config_type={'Teleport to Boss': {'type': 'drop_down', 'options': ['No']}})
+        combat_tasks.hide_legacy_serial_settings(task)
+        for key in combat_tasks.LEGACY_SERIAL_KEYS:
+            self.assertEqual(task.config_type[key], {'hidden': True})
+        self.assertEqual(task.config_type['Teleport to Boss'], {'type': 'drop_down', 'options': ['No']})
+        self.assertEqual(combat_tasks.LEGACY_SERIAL_KEYS,
+                         ('Which Weekly Boss to Teleport', 'Which Boss Challenge to Teleport',
+                          'Which Special Nightmare to Teleport'))
+
+    def test_farm_bridge_keeps_serial_keys_for_legacy_and_foreign_fallback(self):
+        # 旧配置仍需要这三个键（on_create 序号→名字换算 / 外文客户端按序号兜底），只隐藏不删除
+        source = Path(combat_tasks.__file__).read_text(encoding='utf-8')
+        for key in combat_tasks.LEGACY_SERIAL_KEYS:
+            self.assertIn(f"'{key}'", source)
+        mirror = Path(combat_tasks.__file__).resolve().parents[1] / 'src_mirror' / 'src' / 'task' / 'FarmEchoTask.py'
+        mirror_text = mirror.read_text(encoding='utf-8')
+        self.assertIn('migrate_teleport_index_to_name', mirror_text)
+        self.assertIn('index_key', mirror_text)
+
+
 class EarlyAccessBridgeTest(unittest.TestCase):
     """刷4C「限时提前开放」处理：剧情确认弹窗 / 讨伐强敌直达副本 / 列表页不误判 / 其它模式走上游。"""
 

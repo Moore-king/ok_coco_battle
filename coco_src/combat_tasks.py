@@ -96,6 +96,22 @@ class AutoCombatTask(_CocoAutoCombatTask):
         _load_plugin_config(self, self.COCO_CONFIG_NAME, self.LEGACY_CONFIG_NAME)
 
 
+# 刷4C 旧的「第几个」序号项：coco-ww 已改为按 Boss 名字选（on_create 里把旧序号换算成
+# 名字；外文客户端名字不可用时仍按序号兜底）。宿主设置页会列出 default_config 全部键，
+# 这里只在界面隐藏，键本身保留给旧配置换算与外文兜底（v3.0.1）。
+LEGACY_SERIAL_KEYS = (
+    'Which Weekly Boss to Teleport',
+    'Which Boss Challenge to Teleport',
+    'Which Special Nightmare to Teleport',
+)
+
+
+def hide_legacy_serial_settings(task):
+    """旧序号项只在设置页隐藏：键仍在 default_config/配置里（旧配置换算、外文兜底用）。"""
+    for key in LEGACY_SERIAL_KEYS:
+        task.config_type[key] = {'hidden': True}
+
+
 class FarmEchoTask(_CocoFarmEchoTask):
     """coco 引擎刷4C声骸（宿主战斗提供者替换 src.task.FarmEchoTask）。"""
 
@@ -104,6 +120,9 @@ class FarmEchoTask(_CocoFarmEchoTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # 旧「传送到第几个周常Boss/Boss挑战/特异梦魇」不在设置页出现（v3.0.1）：
+        # 选 Boss 走上面的 Boss 名字下拉；序号只留给旧配置一次性换算与外文兜底。
+        hide_legacy_serial_settings(self)
         # 宿主原生刷4C归在 Daily Activities 分组；保持任务页分组一致
         self.group_name = 'Daily Activities'
         self.group_icon = task_icon('category-daily')

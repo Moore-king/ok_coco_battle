@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 3.0.1（2026-12-26，设置页隐藏旧序号项 + 上游同步工具/宿主契约测试）
+
+- **刷 4C 设置页不再出现「传送到第几个周常Boss / Boss挑战 / 特异梦魇」三个旧序号项**：
+  coco-ww 已改为按 Boss 名字选（`migrate_teleport_index_to_name` 把旧序号一次性换算成名字；
+  外文客户端名字不可用时仍按序号兜底）。宿主设置页会列出 `default_config` 全部键，桥接层
+  `FarmEchoTask` 里把这三个键的 `config_type` 标 `{'hidden': True}`（`hide_legacy_serial_settings`）：
+  **界面隐藏，键本身保留**，旧配置换算与外文兜底不受影响；不改 `src_mirror`；
+- 新增 `tools/sync_upstream.py`：上游 coco-ww `src/` → `src_mirror/src/` 同步预检
+  （clean / upstream-new / adapted / mirror-only，`--apply` 只写新增文件、`--show <rel>` 看差异；
+  adapted 文件只报告不覆盖，人工三方合并）；
+- 新增 `tests/test_host_contract.py`（宿主契约冒烟 5 项）：OKWW-GB 升级 ok-ww 后先跑，检查
+  战斗提供者 API / TaskManager 钩子 / 插件开关/导入 API / ConfigForm hidden 支持 /
+  ImportedTaskTab 无重复分组页签；新增 `tests/test_sync_upstream.py` 4 项；
+- `tests/test_combat_tasks.py` +2（隐藏标记 + 旧序号键仍保留给换算/外文兜底）；
+- 文档：新增 `docs/上游同步与宿主适配.md`（三条更新线 SOP + 宿主契约面 + 发版闸门）。
+
 ## 3.0.0（2026-12-26，战斗统一由 COCO 引擎接管 + 刷4C「限时提前开放」兼容）
 
 **自动战斗 / 刷4C 改由 coco 引擎任务接管**
