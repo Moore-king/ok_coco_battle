@@ -1,5 +1,27 @@
 # CHANGELOG
 
+## 3.0.4（2026-12-27，同步上游 coco-ww v2.0.10 → v4.0.11：按键框后台显示/层级 + 跑轴复盘间距 + 抽卡页不镜像）
+
+- **上游同步**：工作区 `coco-ww` 由 `v2.0.10` 更新到 **v4.0.11**（`logs/update.log` 实测 12-27 02:10 替换 26 文件）；`src/` 143 → **152** 个 py；
+  - 新增 9 个文件属上游新功能「其他 → 抽卡记录」（`gacha/__init__.py`、`gacha/icons.py`、`gacha/odds.py`、`gacha/records.py`、`gacha/source.py`、
+    `gui/GachaForecast.py`、`gui/GachaManual.py`、`gui/GachaPanel.py`、`gui/OtherTab.py`）——本插件没有上游「其他」页签入口、
+    镜像不包含上游 GUI 页签，**不镜像**（已登记 `tools/sync_upstream.py` 的 `NOT_MIRRORED`，共 15 → 24 条）；
+  - `keybar/bar.py` 采纳上游新行为「**游戏在后台时悬浮按键框也显示**」：`on_screen()` 判断游戏未最小化、不在别的虚拟桌面，
+    `layer()` 在游戏后台时把框排在「盖住游戏的窗口」下面、只比游戏高一层（游戏前台仍置顶）；`_place()` 改用窗口 `hwnd` + 层级判断，
+    只移动不改层级时传 `SWP_NOZORDER`。需宿主 `device_manager.hwnd_window` 有 `.hwnd`（OKWW-GB 实测具备）；
+  - `keybar/watch.py` 采纳上游移除 `_start()` 里提前用 `scene._in_team` 补记队伍栏的代码（上游改为只认 `in_team()` 包装后的三元组结果，
+    自动战斗 `_in_team` 为 bool 时不再误当三元组），保留本插件报错文案「重启前不再显示」；
+  - `recorder/RecorderTab.py` 采纳上游选项栏 `addSpacing(12)`（「显示按键框」与后一项间距）；
+  - 本插件 `src_mirror` 其余适配（工坊三源/下载、endgame 性能、keybar 设置注册、v3.0.3 宏无怪兜底等）不受影响；上游引擎文件
+    `CombatCheck` / `BaseCombatTask` / `BaseChar` / `TowerTask` / `WastesTask` / `AxisRecorder` 本次未改动；
+  - `tests/test_keybar.py` 跟进上游：新增 `LayerTest` 3 项（后台时排在盖住游戏的窗口下面 / 游戏上面只有置顶窗 / 最小化判定）
+    + `_in_team` 用例更新 → keybar 61 → **64**；插件单测 132 → **135 项**（7 模块全过）；
+  - `tools/sync_upstream.py` 预检（2026-12-27 工作区 `coco-ww` v4.0.11）：上游 152 / 镜像 142：**clean 107、adapted 21、
+    已知不镜像 24、upstream-new 0、mirror-only 0**；`NOT_MIRRORED` 增 9 条并注明原因。
+- 说明：上游当前 `issues` 中 [#16](https://github.com/wk321425/coco-ww/issues/16)（Gemini 全仓审计，open/Backlog）仍列有
+  `MacroKit.release_attack()` 漏抬左键、`Rebecca`/`Lucy` 裸 `except` 吞脱战异常、`click_liberation` 大招动画内缺 `break` 等未修项；
+  上游没有针对「工坊队伍代码整圈 `skip_combat_check` 无收手检测」的兜底，本插件 v3.0.3 的「场上长时间没怪」框架兜底仍保留生效。
+
 ## 3.0.3（2026-12-26，发行包默认关闭「跑轴记录」+ 工坊宏「打完还攻击 / 打一半停手」框架兜底）
 
 - **「跑轴记录」触发任务改为默认关闭**（维护者 2026-12-26 口径：发行包里这类开关默认行为一律是关的）：

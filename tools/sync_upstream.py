@@ -35,6 +35,9 @@ NOT_MIRRORED = {
     'task/MouseResetTask.py', 'task/WWOneTimeTask.py', 'task/process_feature.py', 'task/task_icons.py',
     'scene/WWScene.py',
     'gui/CharacterCodeTab.py', 'gui/DashboardTab.py', 'gui/EndgameTab.py', 'gui/HomeTab.py', 'gui/LogExport.py',
+    # 2026-12-27 上游 v4.0.11 新增「其他 → 抽卡记录」功能（gacha/ 5 文件 + gui 4 个页签/面板）；插件无上游 OtherTab，页签自带
+    'gacha/__init__.py', 'gacha/icons.py', 'gacha/odds.py', 'gacha/records.py', 'gacha/source.py',
+    'gui/GachaForecast.py', 'gui/GachaManual.py', 'gui/GachaPanel.py', 'gui/OtherTab.py',
 }
 
 LOCAL_ONLY = {

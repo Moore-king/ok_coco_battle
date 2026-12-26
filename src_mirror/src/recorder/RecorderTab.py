@@ -1206,6 +1206,7 @@ class FramePanel(QWidget):
         self.info_check.setToolTip('画面左上角叠第几圈、谁在场、这一段多久、按住什么')
         self.info_check.toggled.connect(self._toggle_info)
         bar.addWidget(self.boxes_check)
+        bar.addSpacing(12)  # 离前一项远一点, 不然像是前一项的框
         bar.addWidget(self.info_check)
         bar.addStretch(1)
         self.frame_label = BodyLabel('')
