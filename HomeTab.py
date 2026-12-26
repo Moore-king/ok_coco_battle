@@ -3111,6 +3111,8 @@ class HomeTab(QWidget):
 
         self._refresh_keybar()
 
+        self._sync_keybar_setting('悬浮按键框')
+
     def _on_keybar_place(self):
 
         try:
@@ -3132,6 +3134,21 @@ class HomeTab(QWidget):
             logger.error(f'主页: 按键框位置出错 {e}')
 
         self._refresh_keybar()
+
+        self._sync_keybar_setting('按键框位置')
+
+    @staticmethod
+    def _sync_keybar_setting(key):
+        """首页改了 Basic Options 后把宿主设置页「游戏」里同一键的控件也刷成新状态。
+
+        宿主设置页的开关/下拉只在建页时读一次 config，不感知别处改写——不刷新的话，
+        首页关掉/改了位置，设置页仍显示旧值，直到重启软件才更新。设置页还没建过时
+        sync_setting_widgets 直接返回（首次打开按当前 config 渲染）。"""
+        try:
+            from coco_src.keybar_settings import sync_setting_widgets
+            sync_setting_widgets((key,), logger=logger)
+        except Exception as e:
+            logger.debug(f'主页: 同步设置页控件失败 {e}')
 
     def dispose(self):
 

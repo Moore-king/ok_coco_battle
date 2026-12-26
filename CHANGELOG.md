@@ -22,6 +22,12 @@
   只允许删当前记录目录下的合法局文件（其余路径拒绝）。不改 `src_mirror`。
 - 新增 `tests/test_run_cleanup.py` 8 项（4 个伴随文件全带 / 只删这一局别的局与 prefs 保留 / 拒绝目录外与非局文件 /
   缺文件报错 / 导入包最后一局连包回收 / 导入包还有别的局只删该局 / 插件入口与回收站标志静态核对）。
+- **修复首页关「悬浮按键框」后设置页「游戏」里仍显示开着**（维护者实机反馈：游戏内确实关了、重启后设置页才变）：
+  首页卡片与设置页「游戏」读的是同一个 Basic Options 键，但宿主设置页的 `SwitchEditor` / `DropDownEditor` 只在建页时
+  读一次 config，控件不感知别处改写。新增 `coco_src/keybar_settings.py`（`find_setting_widgets` / `sync_setting_widgets`）：
+  首页 `_on_keybar_toggle` / `_on_keybar_place` 写完 Basic Options 后，把已建好的设置页里对应控件 `update_value()`
+  并补发 `value_changed`（「按键框位置」子项显隐随之刷新）；设置页还没建过时直接跳过（首次创建按当前 config 渲染）；
+  异常全吞掉不影响开关本身。新增 `tests/test_keybar_settings_sync.py` 5 项。
 
 ## 3.0.1（2026-12-26，设置页隐藏旧序号项 + 上游同步工具/宿主契约测试）
 
