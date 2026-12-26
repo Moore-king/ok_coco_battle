@@ -1,8 +1,8 @@
 # ok_coco_battle — COCO 战斗引擎桥接插件
 
-把 coco-ww 的战斗引擎与打本体系以**插件**形式接入 OKWW-GB：
+把 [coco-ww](https://github.com/wk321425/coco-ww) 的战斗引擎与打本体系以**插件**形式接入 OKWW-GB：
 自动战斗 / 刷 4C 声骸 / 深塔 / 矩阵 / 海墟统一走 coco 战斗引擎；插件自身不改宿主文件，
-宿主侧适配以 `OKWW-GB/tools/host_patches` 登记（15 条）并随其升级自动重打。
+宿主侧适配以 `OKWW-GB/tools/host_patches` 登记（16 条）并随其升级自动重打。
 
 **准则：不动原版 ok-ww 任何文件。** 插件代码全部走 `coco_src.*` 私有命名空间
 （自带镜像优先、宿主原版兜底），宿主对插件的启停通过插件管理页控制，
@@ -10,6 +10,8 @@
 
 ## 项目来源与维护
 
+- **上游原版**：[wk321425/coco-ww](https://github.com/wk321425/coco-ww)（本插件镜像基线 v2.0.10，
+  战斗引擎与打本逻辑只跟随它更新；上游仓库另含独立整合版 coco-ww）
 - 相对原版 coco-ww 做了哪些适配改动：见 [docs/适配改动总账.md](docs/适配改动总账.md)
 - 三条更新线（ok-ww→OKWW-GB、coco-ww→本插件、本插件适配宿主）SOP 与宿主契约面：见 [docs/上游同步与宿主适配.md](docs/上游同步与宿主适配.md)
 
