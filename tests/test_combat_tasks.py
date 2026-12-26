@@ -272,5 +272,125 @@ class EarlyTravelConfirmTest(unittest.TestCase):
         self.assertIsNone(self._task(left=['取消', '取消'], right=['确认'])._early_travel_confirm())
 
 
+class _RechallengeClock:
+    def __init__(self):
+        self.t = 500.0
+
+    def time(self):
+        return self.t
+
+
+class _RechallengeFake:
+    """只实现「重新挑战」点击复核用到的接口：弹窗在/不在、点击是否生效、何时回队伍。"""
+
+    _rechallenge_after_click = combat_tasks.FarmEchoTask._rechallenge_after_click
+    RECHALLENGE_MAX_CLICKS = combat_tasks.FarmEchoTask.RECHALLENGE_MAX_CLICKS
+    RECHALLENGE_STILL_OPEN_AFTER = combat_tasks.FarmEchoTask.RECHALLENGE_STILL_OPEN_AFTER
+
+    def __init__(self, clock, on_click=None):
+        self.clock = clock
+        self.on_click = on_click        # callable(fake, n)；None=点击不生效（弹窗留在原地）
+        self.dialog_open = True
+        self.loaded = False
+        self.load_at = None
+        self.clicked = []               # [(box, relative_x, t)]
+        self.box_seq = 0
+
+    def find_one(self, name=None, **kwargs):
+        if name == 'claim_cancel_button_hcenter_vcenter' and self.dialog_open:
+            self.box_seq += 1
+            return SimpleNamespace(name='claim_cancel_button_hcenter_vcenter', seq=self.box_seq)
+        return None
+
+    def in_team_and_world(self):
+        return self.loaded and (self.load_at is None or self.clock.t >= self.load_at)
+
+    def accept_click(self, delay=4.0):
+        self.dialog_open = False
+        self.loaded = True
+        self.load_at = self.clock.t + delay
+
+    def click_box(self, box, relative_x=0.5, relative_y=0.5, after_sleep=0, **kwargs):
+        self.clicked.append((box, relative_x, self.clock.t))
+        self.clock.t += after_sleep
+        if self.on_click is not None:
+            self.on_click(self, len(self.clicked))
+
+    def wait_until(self, condition, time_out=0, settle_time=-1, raise_if_not_found=False, **_kw):
+        limit = time_out if time_out and time_out > 0 else 30
+        start = self.clock.t
+        while self.clock.t - start <= limit + 1e-9:
+            result = condition()
+            if result:
+                return result
+            self.clock.t += 0.25
+        if raise_if_not_found:
+            raise AssertionError('wait_until timeout in fake task')
+        return None
+
+
+class RechallengeClickVerifyTest(unittest.TestCase):
+    """镜像 do_run 点「重新挑战」后的复核重试（v3.0.2；群友 2026-12-26 挂机被一次空点击停掉）。"""
+
+    def setUp(self):
+        self.clock = _RechallengeClock()
+        patcher = mock.patch.object(combat_tasks, 'time', self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _verify(self, fake):
+        combat_tasks.FarmEchoTask.rechallenge_click_verify(fake)
+        return fake
+
+    def test_effective_click_does_not_reclick(self):
+        fake = _RechallengeFake(self.clock)
+        fake.accept_click(delay=4.0)          # 基础层那一次点击已生效：弹窗关闭、4s 后回队伍
+        self._verify(fake)
+        self.assertEqual(fake.clicked, [])
+
+    def test_swallowed_click_is_reclicked_with_fresh_box(self):
+        def on_click(fake, n):
+            fake.accept_click(delay=4.0)
+
+        fake = _RechallengeFake(self.clock, on_click)
+        self._verify(fake)
+        self.assertEqual(len(fake.clicked), 1)
+        box, relative_x, _t = fake.clicked[0]
+        self.assertEqual(relative_x, 2)
+        self.assertEqual(box.seq, 2)          # seq1=复核用的读帧，重点前重新 find_one 取的新框 seq2
+
+    def test_swallowed_twice_caps_at_three_total_clicks(self):
+        fake = _RechallengeFake(self.clock, lambda fake, n: None)
+        self._verify(fake)
+        # 基础层 1 次 + 复核最多 2 次 = 总共 3 次；不会无限重试
+        self.assertEqual(len(fake.clicked), 2)
+        self.assertLess(self.clock.t - 500.0, 30.0)
+
+    def test_loading_after_click_returns_without_reclick(self):
+        # 点击生效、弹窗消失，但加载较慢（先不是 in_team）：宽限期后判 'loading' 直接交回，
+        # 后续由镜像的 wait_in_team_and_world(120) 接着等
+        fake = _RechallengeFake(self.clock)
+        fake.dialog_open = False
+        fake.loaded = True
+        fake.load_at = self.clock.t + 30.0
+        self._verify(fake)
+        self.assertEqual(fake.clicked, [])
+
+    def test_wait_click_feature_only_verifies_rechallenge_click(self):
+        task = object.__new__(combat_tasks.FarmEchoTask)
+        with mock.patch.object(CocoFarmEchoTask, 'wait_click_feature', return_value=True) as base_click, \
+                mock.patch.object(combat_tasks.FarmEchoTask, 'rechallenge_click_verify') as verify:
+            self.assertTrue(task.wait_click_feature('claim_cancel_button_hcenter_vcenter',
+                                                    relative_x=2, settle_time=1))
+            verify.assert_called_once_with()
+            verify.reset_mock()
+            task.wait_click_feature('claim_cancel_button_hcenter_vcenter', relative_x=0.5)
+            task.wait_click_feature('pick_up_f_hcenter_vcenter', relative_x=2)
+            verify.assert_not_called()
+            base_click.return_value = False
+            task.wait_click_feature('claim_cancel_button_hcenter_vcenter', relative_x=2)
+            verify.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

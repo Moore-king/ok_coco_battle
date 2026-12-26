@@ -15,10 +15,13 @@ src.task.AutoCombatTask / src.task.FarmEchoTask 用的是另一套角色实现�
 4. 刷4C 补回「限时提前开放」处理（宿主 v4.0.1.11 已修，coco 镜像 v2.0.10 尚无）：
    点「直接挑战」后先弹的剧情确认提示要点掉；讨伐强敌确认后可能直接加载进副本、
    跳过地图和编队界面；素材获取列表还开着时不能用地图/队伍界面特征误判。
+5. 「重新挑战」点击复核（v3.0.2）：镜像 do_run 是 等按钮→点一次→wait_in_team_and_world(120)，
+   点一次被游戏吞掉就只剩 120 秒盲等然后停任务；在桥接层复核弹窗是否还在，还在就重新取框再点。
    不改 src_mirror（镜像只跟上游），全部落在本桥接层。
 """
 import os
 import re
+import time
 
 from ok import Logger
 from ok.util.config import Config
@@ -130,6 +133,45 @@ class FarmEchoTask(_CocoFarmEchoTask):
 
     def load_config(self):
         _load_plugin_config(self, self.COCO_CONFIG_NAME, self.LEGACY_CONFIG_NAME)
+
+    # ---- 「重新挑战」点击复核（v3.0.2，群友 2026-12-26 反馈挂机 4 小时被一次空点击停掉） ----
+    # 镜像 do_run 的副本内重开：send esc → wait_click_feature('claim_cancel_button_hcenter_vcenter',
+    # relative_x=2, settle_time=1) 点左键「重新挑战」→ wait_in_team_and_world(120)。
+    # 点击一旦被游戏吞掉（偶发丢点击/界面过渡），弹窗留在原地，120 秒盲等超时就抛异常停任务。
+    # 不改镜像：拦截这次带 relative_x=2 的点按钮，点完复核弹窗是否还在，还在就重读按钮框再点。
+    RECHALLENGE_MAX_CLICKS = 3
+    RECHALLENGE_STILL_OPEN_AFTER = 3.0
+
+    def wait_click_feature(self, feature, *args, **kwargs):
+        clicked = super().wait_click_feature(feature, *args, **kwargs)
+        if (clicked and feature == 'claim_cancel_button_hcenter_vcenter'
+                and kwargs.get('relative_x') == 2):
+            self.rechallenge_click_verify()
+        return clicked
+
+    def rechallenge_click_verify(self):
+        """在「确认离开」弹窗点过「重新挑战」后复核：宽限期后弹窗仍在=点击没生效，重点（共最多 3 次）。"""
+        for _ in range(self.RECHALLENGE_MAX_CLICKS - 1):
+            clicked_at = time.time()
+            result = self.wait_until(lambda: self._rechallenge_after_click(clicked_at),
+                                     time_out=self.RECHALLENGE_STILL_OPEN_AFTER + 10)
+            if result != 'dialog':
+                return
+            box = self.wait_until(lambda: self.find_one('claim_cancel_button_hcenter_vcenter'), time_out=5)
+            if not box:
+                return
+            logger.warning('rechallenge dialog still open after click, clicking it again')
+            self.click_box(box, relative_x=2, after_sleep=0.2)
+
+    def _rechallenge_after_click(self, clicked_at):
+        """'loaded' 已回队伍/大世界；'dialog' 宽限期后弹窗仍在=点击被吞要重点；'loading' 弹窗已消失。"""
+        if self.in_team_and_world():
+            return 'loaded'
+        if time.time() - clicked_at < self.RECHALLENGE_STILL_OPEN_AFTER:
+            return None
+        if self.find_one('claim_cancel_button_hcenter_vcenter'):
+            return 'dialog'
+        return 'loading'
 
     # ---- 「限时提前开放」兼容（宿主 v4.0.1.11 已修，coco 镜像 v2.0.10 尚无） ----
 
