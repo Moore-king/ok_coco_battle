@@ -66,7 +66,8 @@ class AxisRecorderTask(TriggerTask):
         self.description = ('把每一局的按键、切人、在场角色、读屏读数、日志和画面记成一份时间线, 在「跑轴复盘」页里看。'
                             '两种模式: 测试代码记自动战斗打的; 人为操作记自己手打的(要先关掉「自动战斗」)。'
                             '存在 logs/axis_runs')
-        self.default_config['_enabled'] = True
+        # OKWW-GB 适配: 上游默认开启, 发行包口径一律默认关闭 (维护者 2026-12-26 要求), 需要时在任务页手动开启
+        self.default_config['_enabled'] = False
         self.default_config.update({
             self.MODE_KEY: MODE_CODE,
             self.MANUAL_HOTKEY_KEY: 'F7',

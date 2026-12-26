@@ -1116,8 +1116,9 @@ class TowerTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             except NotInCombatException as e:
                 logger.info(f'tower combat out of combat: {e}')
                 self.note_fallen(e)  # 切人 10 秒没切上: 多半倒了, 这一局不再切他
-            # 计时还在走(换波、一时没锁到怪、有人倒下)就接着打
-            if self.in_team()[0] and (self.get_abyss_remaining_time(force=True) or 0) > 0:
+            # 计时还在走(换波、一时没锁到怪、有人倒下)就接着打; 宏已因「场上没怪」收手(idle)时
+            # 计时 OCR 偶尔读不出来也接着等下一波/结算, 不再重新开打空挥
+            if self.in_team()[0] and (self.macro_enemy_idle or (self.get_abyss_remaining_time(force=True) or 0) > 0):
                 self.force_abyss_combat()
                 continue
             break

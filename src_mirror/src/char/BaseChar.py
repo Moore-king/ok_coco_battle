@@ -271,6 +271,11 @@ class BaseChar:
         Subclasses should normally customize ``do_perform`` and leave this wrapper
         intact so timing/logging behavior remains consistent.
         """
+        if getattr(self.task, 'macro_enemy_idle', False):
+            # 场上长时间没怪, 宏已被框架收手 (工坊旧轴整圈 skip_combat_check / 打本计时撑着不脱战):
+            # 打本里计时还在走, 战斗循环还会调进来; 这一下不进轴, 等下一波或结算
+            time.sleep(0.2)
+            return
         self.last_perform = time.time()
         watched = self.native_perform()
         if watched:

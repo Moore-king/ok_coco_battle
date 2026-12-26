@@ -1,5 +1,38 @@
 # CHANGELOG
 
+## 3.0.3（2026-12-26，发行包默认关闭「跑轴记录」+ 工坊宏「打完还攻击 / 打一半停手」框架兜底）
+
+- **「跑轴记录」触发任务改为默认关闭**（维护者 2026-12-26 口径：发行包里这类开关默认行为一律是关的）：
+  上游 `AxisRecorderTask.default_config['_enabled']` 原为 `True`，`src_mirror/src/recorder/AxisRecorder.py`
+  改为 `False`（GB 适配）；需要时在任务页手动开启，记录功能/目录不变。随包另两个默认关开关
+  （内置 `ok_cube_duel` 命运博弈自动对局、`ok_cloud_pointer_lock` 云鸣潮视角锁）维持关闭；
+- **修复工坊轴打完还在攻击 / 打一半停一会儿再打**（群友反馈，框架兜底；不改各队轴代码）：
+  工坊队伍代码 81 套里 80 套没有自己的「打完收手」检查（65 套整圈设 `task.skip_combat_check = True`），
+  框架 `CombatCheck.do_check_in_combat` 见到 `_in_combat` 为真且队伍 HUD 在场就直接认「还在战斗」
+  （`WWScene._in_combat` 缓存 / `char.skip_combat_check()`）——怪清完、换波间隙轴继续空挥；
+  打本里换波/计时 OCR 抖动抛 `NotInCombatException` 又 `force_abyss_combat` 重新锁怪开打，
+  表现成「打一半停下，等一会才打」。新增框架兜底（`CombatCheck.py` / `BaseCombatTask.py` /
+  `BaseChar.py` / `TowerTask.py` / `WastesTask.py`）：
+  - `CombatCheck.enemy_visible()`：只读当前帧看血条 / 首领标识 / 锁定框（`has_target` 模板，与找怪同口径，
+    不切帧、不按键、不等待；读屏出错按「看得到」处理，宁可交给轴自己收手也不误停）；
+  - `CombatCheck._tick_macro_enemy_guard()`：宏持有 `skip_combat_check` 或打本计时还在走时，
+    最多 0.5 秒查一次；队伍 HUD 不在（演出/结算/过场）不计时，大招演出（`in_liberation`）跳过并清零计时；
+    连续 5 秒看不到怪且队伍 HUD 在场 → 判定「场上长时间没怪」；
+  - `_mark_macro_no_enemy_idle()` / `abort_macro_no_enemy()`：记日志「场上 X.Xs 看不到怪…宏收手」并清战斗状态；
+    打本原有的 `_abyss_combat_active` / `_in_combat` 还原，让战斗循环继续等下一波 / 结算；
+  - `BaseCombatTask`：打本（深塔/矩阵/海墟）收手后保持循环等下一波（`fight_over` 识别结算页；
+    HUD 一直不回来最多等 8 秒交回任务）；`stop_after_fight()` 每次宏按键前先跑兜底，判定无怪就抛脱战；
+    非打本（自动战斗 / 刷 4C）收手后直接按脱战结束这一轮；
+  - `BaseChar.perform()`：宏处于「没怪收手」状态时跳过角色代码（只睡 0.2 秒），不空挥；怪/下一波回来
+    由 guard 自动恢复并记日志「场上又看到怪了, 宏恢复」，重新进轴；
+  - `TowerTask` / `WastesTask` `combat_loop`：宏因没怪收手后，即使计时 OCR 一时读不出来也保持等下一波/结算，
+    不再重新开打空挥；
+  - 新增 `tests/test_macro_enemy_guard.py` 24 项（敌对可见判定 4 / 兜底计时与收手·恢复·异常 11 /
+    打本与非打本 idle 行为 7 / `BaseChar.perform` 跳过 1 / `AxisRecorderTask` 默认关闭 1）→
+    插件单测 108 → **132 项**（7 个模块全过）；
+  - 边界（未实机，待验证）：血条/锁定框同时被特效完全遮挡超过 5 秒会收手，下一帧再看到怪即恢复；
+    纯自动战斗（非宏）不走本兜底。
+
 ## 3.0.2（2026-12-26，刷 4C「重新挑战」点击复核重试 + 跑轴复盘「删除本局…」）
 
 - **修复刷 4C 声骸挂机中途停整夜**（群友反馈：挂 4 小时、477 场后任务面板报「重新挑战加载超时，已停止。」，

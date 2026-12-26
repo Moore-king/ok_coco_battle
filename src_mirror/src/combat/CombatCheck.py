@@ -23,6 +23,16 @@ BOSS_SLIVER_MAX_HEIGHT = 40 / 2160
 BOSS_SLIVER_MIN_WIDTH = 3 / 3840
 # 按完中键(锁定/解锁的开关)要等 HUD 更新这么久再判, 不然连着按就是来回开关
 LOCK_HUD_WAIT = 0.8
+# ---- 宏持有 skip_combat_check 期间的「场上还有没有怪」兜底 (OKWW-GB 适配) ----
+# 工坊队伍代码多数整圈 skip_combat_check=True, 自己却没有收手检测 (2026-12 工坊 81 套代码里 80 套没有);
+# 大世界 / 副本里队伍 HUD 常驻, 轴自己的 HUD 看门狗也抓不到, 怪清完会一直空挥。
+# 框架在宏按键前 (stop_after_fight) 与战斗判定 (in_combat) 里隔这么久看一眼当前帧:
+# 连续 MACRO_NO_ENEMY_ABORT 秒看不到任何敌人 (锁定框/首领标识/血条) 且队伍 HUD 在场 -> 按脱战收手。
+# 打本 (深塔/矩阵/海墟) 计时还在走时不结束战斗循环, 只是不再进角色代码空挥 (见 BaseCombatTask / BaseChar)。
+MACRO_ENEMY_CHECK_INTERVAL = 0.5
+MACRO_NO_ENEMY_ABORT = 5.0
+# 宏已按「场上没怪」收手、队伍 HUD 也不在了(结算/转场): 最多等这么久让任务认结算页, 认不出就按脱战交回
+MACRO_IDLE_HUD_GONE_LIMIT = 8.0
 
 
 class CombatCheck(BaseWWTask):
@@ -58,6 +68,16 @@ class CombatCheck(BaseWWTask):
         # 按 F 开战后到第一次锁到目标之前的保护期起点, <=0 表示不在保护期
         self._f_grace_since = -1.0
         self._f_grace_log = 0.0
+        # 宏运行期间「场上没怪」兜底: 最近一次看到敌人的时刻 / 最近一次检查时刻 / 已收手等下一波或结算
+        self._macro_enemy_seen_at = 0.0
+        self._macro_enemy_checked_at = 0.0
+        self._macro_enemy_idle = False
+        self._macro_idle_hud_gone_at = 0.0
+
+    @property
+    def macro_enemy_idle(self):
+        """宏被框架按「场上长时间没怪」收手后为 True: 打本里等结算/下一波, 不再进角色代码空挥。"""
+        return self._macro_enemy_idle
 
     @property
     def in_liberation(self):
@@ -95,8 +115,114 @@ class CombatCheck(BaseWWTask):
         self.can_break = False
         self._f_grace_since = -1.0
         self._end_seen_since = 0.0
+        self._macro_enemy_seen_at = 0.0
+        self._macro_enemy_checked_at = 0.0
+        self._macro_enemy_idle = False
+        self._macro_idle_hud_gone_at = 0.0
         self.scene.set_not_in_combat()
         return False
+
+    def enemy_visible(self):
+        """当前帧还能看到敌人吗: 锁定框 / 首领标识(破韧条) / 血条(含残血尖头)。
+
+        只读当前帧, 不换帧、不按键、不等待、不触发找怪; 读屏出错按「还看得到」处理
+        (宁可交给轴自己收手, 也不在战斗中误停)。模板顺序与 find_target 一致, 但不走它的 esc 修正分支。
+        """
+        try:
+            if self.check_health_bar() or self.boss_still_alive():
+                return True
+        except Exception:
+            return True
+        try:
+            has_name, no_name = self.get_target_names()
+            scale = 1.2 if self.is_browser() else 1.1
+            for box in (self.get_box_by_name(has_name).scale(scale),
+                        self.get_box_by_name('box_target_enemy_long'),
+                        self.get_box_by_name('target_box_long2'),
+                        self.get_box_by_name(has_name).scale(1.1, 2.0)):
+                best = self.find_best_match_in_box(box, [has_name, no_name], threshold=0.6)
+                if best:
+                    return best.name == has_name
+            if self.allow_target_box_short_combat_check():
+                return self.find_best_match_in_box(self.get_box_by_name('target_box_short'),
+                                                   [has_name, no_name], threshold=0.6) is not None
+            return False
+        except Exception:
+            return True
+
+    def _tick_macro_enemy_guard(self):
+        """宏/打本期间「场上还有没有怪」兜底; 返回 True = 这一下刚好判定「场上长时间没怪」。
+
+        什么时候查: 宏持有 skip_combat_check, 或打本(深塔/矩阵/海墟)战斗计时还在走
+        (_abyss_combat_active / force 宽限), 或已经收手(idle, 继续查有没有新怪出来好恢复)。
+        只读当前帧(缓存没有才抓新帧), 最多每隔 MACRO_ENEMY_CHECK_INTERVAL 查一次。
+        队伍 HUD 不在 (演出/结算/过场) 不计时: 那些时刻由轴的 HUD 看门狗、fight_over 与
+        stop_after_fight 的结算页识别负责。
+        """
+        if self.in_liberation:
+            self._macro_enemy_seen_at = 0.0  # 大招演出里可能看不到怪: 不收手, 计时也从头算
+            return False
+        if not self._macro_enemy_idle:
+            if not self._in_combat:
+                self._macro_enemy_seen_at = 0.0
+                return False
+            abyss_watch = (getattr(self, '_abyss_combat_active', False)
+                           or time.monotonic() < getattr(self, '_abyss_force_combat_until', 0))
+            if not (self.skip_combat_check or abyss_watch):
+                self._macro_enemy_seen_at = 0.0
+                return False
+        now = time.time()
+        if now - self._macro_enemy_checked_at < MACRO_ENEMY_CHECK_INTERVAL:
+            return False
+        self._macro_enemy_checked_at = now
+        if self.enemy_visible():
+            self._macro_enemy_seen_at = now
+            if self._macro_enemy_idle:
+                self._macro_enemy_idle = False
+                self._macro_idle_hud_gone_at = 0.0
+                self.log_info('场上又看到怪了, 宏恢复')
+            return False
+        if self._macro_enemy_idle:
+            return False
+        try:
+            hud = bool(self.in_team()[0])
+        except Exception:
+            hud = False
+        if not hud:
+            self._macro_enemy_seen_at = now
+            return False
+        if not self._macro_enemy_seen_at:
+            self._macro_enemy_seen_at = now
+            return False
+        return now - self._macro_enemy_seen_at >= MACRO_NO_ENEMY_ABORT
+
+    def _mark_macro_no_enemy_idle(self):
+        """记「场上长时间没怪, 宏收手」并清战斗状态; 返回日志文案。打本原有的
+        _abyss_combat_active / _in_combat 还原: combat_loop 继续等下一波/结算, 角色代码由
+        BaseChar.perform 跳过 (不空挥)。"""
+        waited = time.time() - self._macro_enemy_seen_at if self._macro_enemy_seen_at else MACRO_NO_ENEMY_ABORT
+        message = f'场上 {waited:.1f}s 看不到怪(锁定框/首领/血条都没有), 宏收手'
+        abyss_active = getattr(self, '_abyss_combat_active', False)
+        self.reset_to_false(reason=message)
+        self._macro_enemy_idle = True
+        self._macro_enemy_checked_at = time.time()
+        self._macro_idle_hud_gone_at = 0.0
+        if abyss_active:
+            self._abyss_combat_active = True
+            self._in_combat = True
+            self.scene.set_in_combat()
+        self.log_info(message)
+        return message
+
+    def abort_macro_no_enemy(self):
+        """宏按键前 (stop_after_fight) 判定长时间没怪: 收手并抛 NotInCombatException 结束当前宏。"""
+        message = self._mark_macro_no_enemy_idle()
+        raise self.not_in_combat_error(message)
+
+    def not_in_combat_error(self, message):
+        """本框架的脱战异常 (BaseCombatTask 定义; 延迟导入避免循环)。"""
+        from coco_src.task.BaseCombatTask import NotInCombatException
+        return NotInCombatException(message)
 
     def check_f_break(self):
         if self.can_break:
@@ -189,6 +315,12 @@ class CombatCheck(BaseWWTask):
         return True
 
     def do_check_in_combat(self, target):
+        if self._tick_macro_enemy_guard():
+            self._mark_macro_no_enemy_idle()
+        if self._macro_enemy_idle and self.in_team()[0]:
+            # 非打本(自动战斗 / 刷4C): 宏跑着的时候场上长时间没怪 -> 直接按脱战结束这一轮
+            # (打本由 BaseCombatTask 覆盖: 计时还在走就保持战斗循环, 只让 BaseChar.perform 跳过宏)
+            return self.reset_to_false(reason='场上长时间没怪, 宏收手')
         if not self._in_combat and self.should_start_combat_by_key():
             return self.start_combat_by_key()
         if self.in_liberation:

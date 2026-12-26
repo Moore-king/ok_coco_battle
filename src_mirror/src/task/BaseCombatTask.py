@@ -20,7 +20,7 @@ from coco_src.char.CharFactory import (
     char_names,
     get_char_by_pos,
 )
-from coco_src.combat.CombatCheck import CombatCheck
+from coco_src.combat.CombatCheck import CombatCheck, MACRO_IDLE_HUD_GONE_LIMIT
 from coco_src.task import con_ring
 from coco_src.task.BaseWWTask import isolate_white_text_to_black, binarize_for_matching
 from coco_src.task.con_ring import con_colors, con_hud_visible  # noqa: con_colors 老队伍代码从这里 import
@@ -413,6 +413,28 @@ class BaseCombatTask(CombatCheck):
         return super().do_reset_to_false()
 
     def do_check_in_combat(self, target):
+        if self._tick_macro_enemy_guard():
+            self._mark_macro_no_enemy_idle()
+        if self._macro_enemy_idle:
+            if self.in_team()[0]:
+                if getattr(self, '_abyss_combat_active', False):
+                    # 打本(深塔/矩阵/海墟)这一局还在场内: 保持战斗循环等下一波/结算。
+                    # 期间 BaseChar.perform 跳过角色代码, 不空挥; 怪回来由 guard 清 idle 恢复,
+                    # 结算页由下面的 fight_over 识别 (见 BaseChar.perform / CombatCheck 的兜底说明)
+                    return True
+            else:
+                over = getattr(self, 'fight_over', None)
+                if over is None:
+                    return self.reset_to_false(reason='队伍 HUD 没了, 宏已收手')
+                if over():
+                    self._result_seen = True
+                    return self.reset_to_false(reason='结算页出来了, 宏已收手')
+                now = time.monotonic()
+                if self._macro_idle_hud_gone_at <= 0:
+                    self._macro_idle_hud_gone_at = now
+                if now - self._macro_idle_hud_gone_at < MACRO_IDLE_HUD_GONE_LIMIT:
+                    return True
+                return self.reset_to_false(reason='队伍 HUD 一直没回来, 宏已收手')
         if time.monotonic() < self._abyss_force_combat_until:
             self.keep_target_locked()
             return True
@@ -1173,6 +1195,8 @@ class BaseCombatTask(CombatCheck):
         出结算页了就按脱战停手。这两种时候框架都不判脱战: 工坊下载的轴大多没有自己的看门狗(有的也是照几十秒前的旧画面看的),
         会在结算页上一直按(12-17 深塔实机 26 秒~3 分钟); 大招打死 Boss 的那一下, 等大招演完要等满 7 秒才算(12-17 爱弥斯)。
         按住的键由 BaseChar.perform 松开。见过结算页以后再按键、再等(sleep)就直接停, 不用再看。"""
+        if self._tick_macro_enemy_guard():
+            self.abort_macro_no_enemy()
         if self._result_seen:
             if not self.in_team()[0]:
                 raise NotInCombatException('结算页上了, 宏停手')
