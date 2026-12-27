@@ -18,7 +18,7 @@
 - 本项目接替群友 [xiancil/ok_coco_battle](https://github.com/xiancil/ok_coco_battle)
   （v1.1.0）继续维护更新；2.0.0 起适配 OKWW-GB v3.8.30.21+ 宿主架构，
   上游 1.1.0 的 settings.json 开关设计已废弃；
-- **持续适配 OKWW-GB 更新**：随 OKWW-GB 宿主版本演进一步步适配（含内置副本同步；当前适配 OKWW-GB v4.0.1.16），
+- **持续适配 OKWW-GB 更新**：随 OKWW-GB 宿主版本演进一步步适配（含内置副本同步；当前适配 OKWW-GB v4.0.2.00），
   是 coco 战斗 / 打本能力在 OKWW-GB 上的长期维护形态；原独立整合包 coco-ww-GB
   已于 2026-12-24 停更，相关功能请使用本插件；
 - **v3.0.0 起自动战斗 / 刷 4C 声骸也由本插件的 COCO 引擎任务接管**（宿主原生同名任务让位，
