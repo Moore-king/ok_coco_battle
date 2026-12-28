@@ -394,21 +394,22 @@ class RechallengeClickVerifyTest(unittest.TestCase):
 
 
 class EchoPickupFake:
-    """刷4C 声骸拾取提速（v3.0.5）用到的接口。"""
+    """刷4C 声骸拾取（v3.0.5）用到的接口。"""
     ECHO_PICK_AFTER_F_SLEEP = combat_tasks.FarmEchoTask.ECHO_PICK_AFTER_F_SLEEP
     ECHO_CLAIM_CHECK_TIMEOUT = combat_tasks.FarmEchoTask.ECHO_CLAIM_CHECK_TIMEOUT
+    COMBAT_ECHO_PICK_INTERVAL = combat_tasks.FarmEchoTask.COMBAT_ECHO_PICK_INTERVAL
     _press_echo_f = combat_tasks.FarmEchoTask._press_echo_f
+    _try_pick_echo_during_combat = combat_tasks.FarmEchoTask._try_pick_echo_during_combat
+    on_combat_check = combat_tasks.FarmEchoTask.on_combat_check
 
-    def __init__(self, walk_result=True, combat=False, f_box=object(), claim=False,
-                 find_f=False, backward_result=True):
-        self.absorb = 'ABSORB_RE'
+    def __init__(self, walk_result=True, f_box=object(), claim=False, find_f=False, absorb='ABSORB_RE'):
+        self.absorb = absorb
         self.walk_result = walk_result
-        self.combat = combat
         self.f_box = f_box
         self.claim = claim
         self.find_f = find_f
-        self.backward_result = backward_result
         self.calls = []
+        self.drops = []
 
     def absorb_echo_text(self):
         return self.absorb
@@ -416,13 +417,6 @@ class EchoPickupFake:
     def walk_until_f(self, **kwargs):
         self.calls.append(('walk_until_f', kwargs))
         return self.walk_result
-
-    def send_key_and_wait_f(self, *args, **kwargs):
-        self.calls.append(('send_key_and_wait_f', args, kwargs))
-        return self.backward_result
-
-    def in_combat(self, **kwargs):
-        return self.combat
 
     def pick_f(self, handle_claim=True):
         self.calls.append(('pick_f', handle_claim))
@@ -453,33 +447,76 @@ class EchoPickupFake:
     def has_claim(self):
         return self.claim
 
+    def incr_drop(self, dropped):
+        self.drops.append(dropped)
+
+    def in_realm_check(self, time_threshold):
+        self.calls.append(('in_realm_check', time_threshold))
+
 
 class EchoPickupSpeedTest(unittest.TestCase):
-    """梦魇声骸击败后几秒自动刷新 BOSS：拾取提速（v3.0.5；群友 2026-12-28 日志）。"""
+    """刷4C 声骸拾取（v3.0.5；群友 2026-12-28 日志：梦魇声骸几秒自动刷新 BOSS）。"""
 
-    def test_walk_find_echo_forward_first_skips_backward_probe(self):
+    def test_walk_find_echo_stays_upstream_backward_first(self):
+        # 不再覆写：沿用镜像原版 walk_find_echo（先退 1s → 再进 3s），方向覆盖不退化
+        self.assertNotIn('walk_find_echo', combat_tasks.FarmEchoTask.__dict__)
         fake = EchoPickupFake(walk_result=True)
         result = combat_tasks.FarmEchoTask.walk_find_echo(fake, backward_time=1, time_out=3)
         self.assertEqual(result, 'PICKED')
         self.assertEqual(fake.calls[0], ('walk_until_f', {
-            'time_out': 3, 'backward_time': 0, 'target_text': 'ABSORB_RE',
+            'time_out': 3, 'backward_time': 1, 'target_text': 'ABSORB_RE',
             'raise_if_not_found': False, 'check_combat': True}))
         self.assertEqual(fake.calls[1], ('pick_f', True))
-        self.assertFalse([c for c in fake.calls if c[0] == 'send_key_and_wait_f'])
 
-    def test_walk_find_echo_falls_back_to_backward_only_after_forward_miss(self):
-        fake = EchoPickupFake(walk_result=False, combat=False, backward_result=True)
-        result = combat_tasks.FarmEchoTask.walk_find_echo(fake, backward_time=1.2, time_out=2.5)
-        self.assertEqual(result, 'PICKED')
-        self.assertIn(('send_key_and_wait_f', ('s', False, 1.2),
-                       {'target_text': 'ABSORB_RE', 'check_combat': True}), fake.calls)
-
-    def test_walk_find_echo_no_backward_when_combat_already_started(self):
-        fake = EchoPickupFake(walk_result=False, combat=True)
-        result = combat_tasks.FarmEchoTask.walk_find_echo(fake, backward_time=1, time_out=3)
-        self.assertIsNone(result)
-        self.assertFalse([c for c in fake.calls if c[0] == 'send_key_and_wait_f'])
+    def test_walk_find_echo_defaults_backward_then_forward(self):
+        fake = EchoPickupFake(walk_result=False)
+        self.assertIsNone(combat_tasks.FarmEchoTask.walk_find_echo(fake))
+        self.assertEqual(fake.calls[0][1]['backward_time'], 1)
+        self.assertEqual(fake.calls[0][1]['time_out'], 3)
         self.assertFalse([c for c in fake.calls if c[0] == 'pick_f'])
+
+    def test_combat_pickup_absorbs_when_prompt_visible(self):
+        fake = EchoPickupFake(find_f=True, claim=False)
+        result = combat_tasks.FarmEchoTask._try_pick_echo_during_combat(fake)
+        self.assertTrue(result)
+        self.assertEqual(fake.calls[0], ('find_f_with_text', 'ABSORB_RE'))
+        self.assertIn(('send_key', 'f', {'after_sleep': 0.2}), fake.calls)
+        self.assertIn(('wait_until', fake.has_claim, 0.4), fake.calls)
+        self.assertEqual(fake.drops, [True])
+
+    def test_combat_pickup_ignores_when_no_prompt(self):
+        fake = EchoPickupFake(find_f=False)
+        self.assertFalse(combat_tasks.FarmEchoTask._try_pick_echo_during_combat(fake))
+        self.assertFalse([c for c in fake.calls if c[0] == 'send_key'])
+        self.assertEqual(fake.drops, [])
+
+    def test_combat_pickup_throttles_half_second(self):
+        fake = EchoPickupFake(find_f=True, claim=False)
+        self.assertTrue(combat_tasks.FarmEchoTask._try_pick_echo_during_combat(fake))
+        calls_after_first = len(fake.calls)
+        self.assertFalse(combat_tasks.FarmEchoTask._try_pick_echo_during_combat(fake))
+        self.assertEqual(len(fake.calls), calls_after_first)
+        fake._combat_echo_pick_at -= 0.6
+        self.assertTrue(combat_tasks.FarmEchoTask._try_pick_echo_during_combat(fake))
+        self.assertEqual(fake.drops, [True, True])
+
+    def test_combat_pickup_skips_unknown_language(self):
+        fake = EchoPickupFake(find_f=True, absorb=None)
+        self.assertFalse(combat_tasks.FarmEchoTask._try_pick_echo_during_combat(fake))
+        self.assertFalse([c for c in fake.calls if c[0] == 'find_f_with_text'])
+        self.assertFalse([c for c in fake.calls if c[0] == 'send_key'])
+
+    def test_combat_pickup_claim_dialog_not_counted(self):
+        fake = EchoPickupFake(find_f=True, claim=True)
+        self.assertFalse(combat_tasks.FarmEchoTask._try_pick_echo_during_combat(fake))
+        self.assertIn(('send_key', 'esc', {}), fake.calls)
+        self.assertEqual(fake.drops, [])
+
+    def test_on_combat_check_runs_pickup_then_realm_check(self):
+        fake = EchoPickupFake(find_f=False)
+        self.assertTrue(combat_tasks.FarmEchoTask.on_combat_check(fake))
+        self.assertEqual(fake.calls[0], ('find_f_with_text', 'ABSORB_RE'))
+        self.assertEqual(fake.calls[1], ('in_realm_check', 20))
 
     def test_pick_f_short_press_and_quick_claim_check(self):
         fake = EchoPickupFake(claim=False)

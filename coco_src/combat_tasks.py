@@ -17,11 +17,14 @@ src.task.AutoCombatTask / src.task.FarmEchoTask 用的是另一套角色实现�
    跳过地图和编队界面；素材获取列表还开着时不能用地图/队伍界面特征误判。
 5. 「重新挑战」点击复核（v3.0.2）：镜像 do_run 是 等按钮→点一次→wait_in_team_and_world(120)，
    点一次被游戏吞掉就只剩 120 秒盲等然后停任务；在桥接层复核弹窗是否还在，还在就重新取框再点。
-6. 刷4C 声骸拾取提速（v3.0.5，群友 2026-12-28 反馈）：梦魇声骸击败后几秒就自动刷新下一个
-   Boss（3.8「连续挑战模式」下重新挑战更是直接刷怪不读条），镜像 walk_find_echo 先向后试探 1 秒、
-   pick_f/pick_echo 按 F 后又固定睡 1 秒再等 1.5 秒领奖弹窗——声骸掉远一点就被刷新打断、少捡。
-   桥接层改为：向前先找 F（失败才回退向后）、按 F 后只短暂确认一次领奖弹窗。
-   不改 src_mirror（镜像只跟上游），全部落在本桥接层。
+6. 刷4C 声骸拾取（v3.0.5，群友 2026-12-28 反馈「跑过去捡声骸跑一半 BOSS 又刷新」）：
+   梦魇声骸击败后几秒就自动刷新下一个 BOSS（3.8「连续挑战模式」下重新挑战直接刷怪不读条）。
+   参考 WWA「边打边捡」的思路 + 保留原版走路顺序，三件事都只在桥接层、不动 src_mirror：
+   ① 战斗中顺手拾取：镜像 on_combat_check 只在「非副本」时调 pick_f，且只认 F 图标；
+      这里改成战斗检查时（0.5s 节流）看一眼屏幕有没有「吸收/Absorb」F 提示，有才按 F 吸走并计数
+      ——没捡的声骸留在原地，下一场战斗中靠近了自然吸走，不跟刷新窗口硬抢；
+   ② 按 F 后只短暂确认一次领奖弹窗（0.2s + 0.4s；原版 1s + 1.5s 轮询，声骸吸收无领奖窗必等满）；
+   ③ 走路顺序保持镜像原版「先退 1 秒 → 再进 3 秒」（不覆写 walk_find_echo），方向覆盖不退化。
 """
 import os
 import re
@@ -264,27 +267,39 @@ class FarmEchoTask(_CocoFarmEchoTask):
             return True
         return super().click_challenge_until_in_world(time_out=time_out, retry_interval=retry_interval)
 
-    # ---- 声骸拾取提速（v3.0.5，2026-12-28 群友反馈「跑过去捡声骸跑一半 BOSS 又刷新」） ----
-    # 梦魇声骸（梦魇·赫卡忒/凯尔匹等）击败后几秒就刷新下一个 BOSS（3.8 连续挑战模式下重新挑战
-    # 直接刷怪不读条）；日志实测每轮从战斗退出到 BOSS 重新出现只有 ~3.5-7 秒，而镜像原流程里
-    # 「向后试探 1s + 按 F 后固定 sleep 1s + 等领奖弹窗 1.5s」就白花 ~3.5 秒，声骸稍远就捡不到。
-    # 这里只在 OKWW-GB 桥接层提速，不动 src_mirror：
-    #  - 先向前找「吸收」F（绝大多数情况声骸/Boss 在角色前方），向前失败且未进战斗才回退向后；
-    #  - 按 F 后只等很短时间确认是否弹领奖弹窗，不再固定 1s + 1.5s 轮询。
+    # ---- 刷4C 声骸拾取（v3.0.5，2026-12-28 群友反馈「跑过去捡声骸跑一半 BOSS 又刷新」） ----
+    # 梦魇声骸（梦魇·赫卡忒/凯尔匹等）击败后几秒就自动刷新下一个 BOSS（3.8 连续挑战模式下重新挑战
+    # 直接刷怪不读条）；日志实测每轮从战斗退出到 BOSS 重新出现只有 ~3.5-7 秒。
+    # 参考 WWA 的「边打边捡」+ 保留原版走路顺序，全部落在桥接层、不动 src_mirror：
+    #  ① 战斗中顺手拾取：战斗检查时每 0.5s 看一眼屏幕有没有「吸收/Absorb」F 提示（只认文字提示，
+    #     不盲按 F），有就按 F 吸走并计数；没捡的声骸留在原地，下一场战斗靠近了自然吸走；
+    #  ② 按 F 后只短暂确认一次领奖弹窗（0.2s + 0.4s，原版 1s + 1.5s 轮询）；
+    #  ③ 不覆写 walk_find_echo：保持镜像原版「先退 1 秒 → 再进 3 秒」，方向覆盖不退化。
     ECHO_PICK_AFTER_F_SLEEP = 0.2
     ECHO_CLAIM_CHECK_TIMEOUT = 0.4
+    COMBAT_ECHO_PICK_INTERVAL = 0.5
 
-    def walk_find_echo(self, backward_time=1, time_out=3):
+    def on_combat_check(self):
+        """战斗检查时顺手捡声骸（镜像原版只对「非副本」调 pick_f；这里统一只认「吸收」F 提示）。"""
+        self._try_pick_echo_during_combat()
+        self.in_realm_check(20)
+        return True
+
+    def _try_pick_echo_during_combat(self):
+        """战斗中也顺手拾取：0.5s 节流，屏幕出现「吸收/Absorb」F 提示时按 F 吸走。"""
+        now = time.monotonic()
+        last = getattr(self, '_combat_echo_pick_at', 0.0)
+        if last and now - last < self.COMBAT_ECHO_PICK_INTERVAL:
+            return False
+        self._combat_echo_pick_at = now
         target = self.absorb_echo_text()
-        if self.walk_until_f(time_out=time_out, backward_time=0, target_text=target,
-                             raise_if_not_found=False, check_combat=True):
-            logger.debug('farm echo found echo move forward walk_until_f to find echo')
-            return self.pick_f()
-        if not self.in_combat() and backward_time > 0:
-            if self.send_key_and_wait_f('s', False, backward_time, target_text=target,
-                                        check_combat=True):
-                logger.debug('farm echo found echo move backward to find echo')
-                return self.pick_f()
+        if not target or not self.find_f_with_text(target_text=target):
+            return False
+        picked = self._press_echo_f(handle_claim=True)
+        if picked:
+            self.incr_drop(True)
+            logger.info('farm echo picked during combat')
+        return bool(picked)
 
     def _press_echo_f(self, handle_claim):
         """按 F 拾取声骸：短暂确认一次领奖弹窗（不弹就立刻返回，省掉镜像的 1s+1.5s 空等）。"""
