@@ -17,6 +17,10 @@ src.task.AutoCombatTask / src.task.FarmEchoTask 用的是另一套角色实现�
    跳过地图和编队界面；素材获取列表还开着时不能用地图/队伍界面特征误判。
 5. 「重新挑战」点击复核（v3.0.2）：镜像 do_run 是 等按钮→点一次→wait_in_team_and_world(120)，
    点一次被游戏吞掉就只剩 120 秒盲等然后停任务；在桥接层复核弹窗是否还在，还在就重新取框再点。
+6. 刷4C 声骸拾取提速（v3.0.5，群友 2026-12-28 反馈）：梦魇声骸击败后几秒就自动刷新下一个
+   Boss（3.8「连续挑战模式」下重新挑战更是直接刷怪不读条），镜像 walk_find_echo 先向后试探 1 秒、
+   pick_f/pick_echo 按 F 后又固定睡 1 秒再等 1.5 秒领奖弹窗——声骸掉远一点就被刷新打断、少捡。
+   桥接层改为：向前先找 F（失败才回退向后）、按 F 后只短暂确认一次领奖弹窗。
    不改 src_mirror（镜像只跟上游），全部落在本桥接层。
 """
 import os
@@ -259,3 +263,47 @@ class FarmEchoTask(_CocoFarmEchoTask):
         if self._direct_realm:
             return True
         return super().click_challenge_until_in_world(time_out=time_out, retry_interval=retry_interval)
+
+    # ---- 声骸拾取提速（v3.0.5，2026-12-28 群友反馈「跑过去捡声骸跑一半 BOSS 又刷新」） ----
+    # 梦魇声骸（梦魇·赫卡忒/凯尔匹等）击败后几秒就刷新下一个 BOSS（3.8 连续挑战模式下重新挑战
+    # 直接刷怪不读条）；日志实测每轮从战斗退出到 BOSS 重新出现只有 ~3.5-7 秒，而镜像原流程里
+    # 「向后试探 1s + 按 F 后固定 sleep 1s + 等领奖弹窗 1.5s」就白花 ~3.5 秒，声骸稍远就捡不到。
+    # 这里只在 OKWW-GB 桥接层提速，不动 src_mirror：
+    #  - 先向前找「吸收」F（绝大多数情况声骸/Boss 在角色前方），向前失败且未进战斗才回退向后；
+    #  - 按 F 后只等很短时间确认是否弹领奖弹窗，不再固定 1s + 1.5s 轮询。
+    ECHO_PICK_AFTER_F_SLEEP = 0.2
+    ECHO_CLAIM_CHECK_TIMEOUT = 0.4
+
+    def walk_find_echo(self, backward_time=1, time_out=3):
+        target = self.absorb_echo_text()
+        if self.walk_until_f(time_out=time_out, backward_time=0, target_text=target,
+                             raise_if_not_found=False, check_combat=True):
+            logger.debug('farm echo found echo move forward walk_until_f to find echo')
+            return self.pick_f()
+        if not self.in_combat() and backward_time > 0:
+            if self.send_key_and_wait_f('s', False, backward_time, target_text=target,
+                                        check_combat=True):
+                logger.debug('farm echo found echo move backward to find echo')
+                return self.pick_f()
+
+    def _press_echo_f(self, handle_claim):
+        """按 F 拾取声骸：短暂确认一次领奖弹窗（不弹就立刻返回，省掉镜像的 1s+1.5s 空等）。"""
+        self.send_key('f', after_sleep=self.ECHO_PICK_AFTER_F_SLEEP)
+        if not handle_claim:
+            return True
+        if self.wait_until(self.has_claim, raise_if_not_found=False,
+                           time_out=self.ECHO_CLAIM_CHECK_TIMEOUT):
+            self.sleep(0.5)
+            self.send_key('esc')
+            self.sleep(0.5)
+            return None
+        logger.debug('found a echo picked')
+        return True
+
+    def pick_f(self, handle_claim=True):
+        if self.find_one('pick_up_f_hcenter_vcenter', box=self.f_search_box, threshold=0.8):
+            return self._press_echo_f(handle_claim)
+
+    def pick_echo(self):
+        if self.find_f_with_text(target_text=self.absorb_echo_text()):
+            return self._press_echo_f(True)
