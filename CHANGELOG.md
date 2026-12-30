@@ -1,5 +1,36 @@
 # CHANGELOG
 
+## 3.0.6（2026-12-30，同步上游 coco-ww v4.0.11 → v4.0.15：自动矩阵 S3 适配 + 挑战场地防误点 + 世界流程首领副本重开；悬浮大地图不镜像）
+
+- **上游同步**：工作区 `coco-ww` 由 `v4.0.11` 更新到 **v4.0.15**（`logs/update.log` 实测 12-30 22:59 替换 53 文件；`src/` 152 → **194** 个 py）。
+- **悬浮大地图不镜像**（维护者 2026-12-30 明确：有更好更成熟的地图项目，不合并进插件）：上游 v4.0.12~v4.0.15 新增
+  「其他 → 悬浮大地图」共 42 个文件（`mapoverlay/` 35 个 + `gui/MapExport/MapPanel/MapPreview/MapRoutePicture/MapTrails/MapWorkshop` 6 个 +
+  只被 Map 页用的 `gui/Background.py`）——插件没有上游「其他」页签入口，**不镜像**，登记 `tools/sync_upstream.py` 的
+  `NOT_MIRRORED`（24 → **66** 条）；`globals.py` 上游新增的 `create_map_overlay()` 同样不收（本插件 globals 为裁剪版，跳过该文件）。
+- **采纳上游改动（7 个镜像文件）**：
+  - **自动矩阵适配 S3**（上游 `5f45417`）：
+    - `endgame/formation.py`：编队页三个圆头像改 `rank_circle` 认法（圆里露出的那块去整张头像上找，`TEAM_CIRCLE_*` 阈值，
+      空位/认不准返回 UNKNOWN，不再借用深塔预览比法）；增幅回路页 S3 新增「通常回路 / 特殊回路」页签 `buff_tab`；
+      角色卡金色箭头（本期共鸣者强化）`card_boosted` / `boost_arrow_score`；
+    - `endgame/matrix_affixes.py`：S3 新词条（条件层 `_WHEN_LAYER_RE`「响应同奏时…获得一层…」、震谐·偏移合成条件）；
+    - `endgame/matrix_model.py`：`card_boost()` 读「已获得强化」那行下面两行说明（技能原文不要）；
+    - `task/MatrixTask.py`：角色列表页顺便点开带金箭头的卡读强化（`read_card_boosts` / `save_boosts`，读完点回原样）、
+      增幅回路页按有无页签切 OCR 框与「确认」点、险境强袭页标题艺术字认不出时按右侧入口兜底 `on_hub`、
+      编队圆圈不再只认角色列表里见过的人。
+  - **挑战场地防误点 + 16:9 校验**（上游 `2816399`）：`task/TowerTask.py` 新增 `check_screen()`（画面非 16:9 不开打，
+    三个本共用）、`in_arena()`（人在场地里看左上提示/倒计时）、`esc_world_confirm()`（场地里按 ESC 右边是「重新挑战」，
+    不按、直接提示回大世界）；`task/WastesTask.py` 委托同款；保留本插件 GB 适配（v3.0.3 宏无怪兜底 `macro_enemy_idle`）。
+  - **刷4C 世界流程首领副本内重开**（上游 `1b61c5c`）：`task/FarmEchoTask.py` 新增 `WORLD_RESTART_BOSSES`
+    （`Fallacy of No Return` / `Fenrico` / `Nameless Explorer`）——副本里打完直接走 ESC 点「重新挑战」，不再走大世界传送/开图流程；
+    保留本插件 GB 适配（`click_solo_challenge` 兼容方法，工坊旧队伍代码可能调用）。
+- **宿主资源**：上游新增圆头像补图 `assets/char_heads/circles/Baizhi.png`（白芷整张头像角度和游戏圆头像不一致）→ 同步进
+  OKWW-GB `working/assets/char_heads/circles/Baizhi.png`（头像 74 → 75 张，`git add -f`）。
+- **测试**：新增 `tests/test_upstream_v4_0_15.py` 6 项（`WORLD_RESTART_BOSSES` 常量 / 副本内 ESC 重新挑战流程 / 三个世界流程
+  首领大世界流程保持 / S3 `card_boost` / S3 `parse_affix` 词条 / `buff_tab` 页签）→ 插件 8 模块 **154 项**。
+- **预检**（`tools/sync_upstream.py`，2026-12-30 工作区 `coco-ww` v4.0.15）：上游 194 / 镜像 142：**clean 107、adapted 21、
+  已知不镜像 66、upstream-new 0、mirror-only 0**；adapted 21 与总账 §2 逐条吻合。
+- 说明：S3 实机效果（圆头像认人 / 金箭头强化读数 / 页签版式）与副本内重开待群友实机日志验证。
+
 ## 3.0.5（2026-12-28，刷 4C 声骸：战斗中顺手拾取 + 按 F 后短等待）
 
 - **背景**（群友 2026-12-28 反馈 + 日志实证）：刷副本 4C 声骸（梦魇·赫卡忒 / 梦魇·凯尔匹）时，BOSS 死亡后声骸掉得稍远，

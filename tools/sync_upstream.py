@@ -38,6 +38,19 @@ NOT_MIRRORED = {
     # 2026-12-27 上游 v4.0.11 新增「其他 → 抽卡记录」功能（gacha/ 5 文件 + gui 4 个页签/面板）；插件无上游 OtherTab，页签自带
     'gacha/__init__.py', 'gacha/icons.py', 'gacha/odds.py', 'gacha/records.py', 'gacha/source.py',
     'gui/GachaForecast.py', 'gui/GachaManual.py', 'gui/GachaPanel.py', 'gui/OtherTab.py',
+    # 2026-12-30 上游 v4.0.12~v4.0.15 新增「其他 → 悬浮大地图」（mapoverlay/ 35 文件 + gui/Map* 6 个面板/导出/工坊页 +
+    # gui/Background.py 后台线程助手只被 Map* 用）；维护者明确不合并进插件（有更成熟的地图项目），不镜像。
+    'gui/Background.py', 'gui/MapExport.py', 'gui/MapPanel.py', 'gui/MapPreview.py',
+    'gui/MapRoutePicture.py', 'gui/MapTrails.py', 'gui/MapWorkshop.py',
+    'mapoverlay/__init__.py', 'mapoverlay/aim.py', 'mapoverlay/app.py', 'mapoverlay/area.py',
+    'mapoverlay/arrow.py', 'mapoverlay/base.py', 'mapoverlay/beacon.py', 'mapoverlay/bigmap.py',
+    'mapoverlay/camera.py', 'mapoverlay/draw.py', 'mapoverlay/editor.py', 'mapoverlay/edits.py',
+    'mapoverlay/eyes.py', 'mapoverlay/grab.py', 'mapoverlay/heights.py', 'mapoverlay/host.py',
+    'mapoverlay/look.py', 'mapoverlay/maps.py', 'mapoverlay/marks.py', 'mapoverlay/minimap.py',
+    'mapoverlay/mouse.py', 'mapoverlay/picker.py', 'mapoverlay/place.py', 'mapoverlay/roll.py',
+    'mapoverlay/route.py', 'mapoverlay/search.py', 'mapoverlay/track.py', 'mapoverlay/trails.py',
+    'mapoverlay/trust.py', 'mapoverlay/watermark.py', 'mapoverlay/whichmap.py', 'mapoverlay/window.py',
+    'mapoverlay/worker.py', 'mapoverlay/workshop.py', 'mapoverlay/world.py',
 }
 
 LOCAL_ONLY = {
