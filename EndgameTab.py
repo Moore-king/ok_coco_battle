@@ -156,6 +156,12 @@ from coco_src.endgame.wastes_tokens import AUTO as TOKEN_AUTO, catalog as token_
 
 from coco_src.task.MatrixTask import SUB_CHOICES as MATRIX_SUB_CHOICES, MatrixTask
 
+# 上游 coco-ww v4.0.18 起自动矩阵「全自动分析」把重打次数 / 椰果轴凹 / 打差了再打改由程序自己定,
+# MatrixTask 不再定义这三个配置常量；插件页签保留这排旧控件时用旧键名读写（老设置仍可看/改，任务侧不再消费）。
+_MATRIX_CONFIG_RETRY = getattr(MatrixTask, 'CONFIG_RETRY', '打差了重打几次')
+_MATRIX_CONFIG_LUCK = getattr(MatrixTask, 'CONFIG_LUCK', '再打一局至少多拿')
+_MATRIX_CONFIG_COCO = getattr(MatrixTask, 'CONFIG_COCO', '椰果轴凹几次')
+
 from coco_src.task.TowerTask import TowerTask
 
 from coco_src.task.WastesTask import WastesTask
@@ -5023,7 +5029,7 @@ class EndgameTab(CustomTab):
 
         self.matrix_retry_box.valueChanged.connect(
 
-            lambda value: self._set_matrix_option(MatrixTask.CONFIG_RETRY, int(value)))
+            lambda value: self._set_matrix_option(_MATRIX_CONFIG_RETRY, int(value)))
 
         retry.addWidget(self.matrix_retry_box)
 
@@ -5039,7 +5045,7 @@ class EndgameTab(CustomTab):
 
         self.matrix_luck_box.valueChanged.connect(
 
-            lambda value: self._set_matrix_option(MatrixTask.CONFIG_LUCK, int(value)))
+            lambda value: self._set_matrix_option(_MATRIX_CONFIG_LUCK, int(value)))
 
         retry.addWidget(self.matrix_luck_box)
 
@@ -5055,7 +5061,7 @@ class EndgameTab(CustomTab):
 
         self.matrix_coco_box.valueChanged.connect(
 
-            lambda value: self._set_matrix_option(MatrixTask.CONFIG_COCO, int(value)))
+            lambda value: self._set_matrix_option(_MATRIX_CONFIG_COCO, int(value)))
 
         retry.addWidget(self.matrix_coco_box)
 
@@ -5189,7 +5195,7 @@ class EndgameTab(CustomTab):
 
             try:
 
-                retry = int(config.get(MatrixTask.CONFIG_RETRY, 4))
+                retry = int(config.get(_MATRIX_CONFIG_RETRY, 4))
 
             except (TypeError, ValueError):
 
@@ -5199,7 +5205,7 @@ class EndgameTab(CustomTab):
 
             try:
 
-                luck = int(config.get(MatrixTask.CONFIG_LUCK, 1000))
+                luck = int(config.get(_MATRIX_CONFIG_LUCK, 1000))
 
             except (TypeError, ValueError):
 
@@ -5209,7 +5215,7 @@ class EndgameTab(CustomTab):
 
             try:
 
-                coco = int(config.get(MatrixTask.CONFIG_COCO, 2))
+                coco = int(config.get(_MATRIX_CONFIG_COCO, 2))
 
             except (TypeError, ValueError):
 

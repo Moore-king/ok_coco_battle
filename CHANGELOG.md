@@ -31,7 +31,7 @@
   - **名字学习过滤修复**（2026-12-31「日日」事件：同屏两帧误读被计 2 次学进下拉）：学习按滚动位置（按钮高度序列）去重，同一屏只算 1 屏；
     ≥3 字名要 2 个不同滚动位置、2 字名要 3 个；按名字翻完找不到自动 `BossBook.forget_name` 剔除（种子名不删）；宿主 `BookSelect`/`BossBook` 同步同改。
 - **测试**：新增 `tests/test_upstream_v4_0_18.py` 13 项（学习过滤 4 / 头像图鉴桥接 7 / 云重启 2）→ 插件 9 模块 **167 项**（keybar 64 + settings 5 + combat 37 + contract 5 + sync 5 + cleanup 8 + guard 24 + v4_0_15 6 + v4_0_18 13）。
-- 上游新测试（`test_endgame_matrix_aid.py` 等依赖 `tests/data` 图集）沿用不整目录同步口径；插件自有 `EndgameTab.py` 未跟进上游新增的算力支援/定位/拖动 UI（核心逻辑已同步，UI 后续按需补）。
+- 上游新测试（`test_endgame_matrix_aid.py` 等依赖 `tests/data` 图集）沿用不整目录同步口径；插件自有 `EndgameTab.py` 未跟进上游新增的算力支援/定位/拖动 UI（核心逻辑已同步，UI 后续按需补）；上游删掉的 MatrixTask `CONFIG_RETRY`/`CONFIG_LUCK`/`CONFIG_COCO` 三个旧常量在插件 `EndgameTab.py` 用本地回退键名接管（旧控件保留、任务侧不再消费），修插件页签 hideEvent 抛 AttributeError 导致停用插件异常。
 
 ## 3.0.6（2026-12-30，同步上游 coco-ww v4.0.11 → v4.0.15：自动矩阵 S3 适配 + 挑战场地防误点 + 世界流程首领副本重开；悬浮大地图不镜像）
 
