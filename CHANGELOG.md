@@ -2,6 +2,15 @@
 
 ## 3.0.7（2027-01-01，同步上游 coco-ww v4.0.18 自动矩阵「算力支援」/定位/实拍卡面认人 + 刷4C 对齐宿主：头像图鉴 + 云游戏重启 + 名字学习过滤）
 
+- **rev3（2027-01-02，待审核同号重建）——继续按上游 v4.0.18 EndgameTab 逐项对齐（细心复查补漏）**：
+  - 深塔/海墟读怪缓存接进「自动打本」页配队选项：`_tower_effects`（`load_effects`）、`_wastes_cache` 四元组（`load_gold/load_resist/load_features/load_monsters`），
+    `_plan_options` 传 `tower_effects`/`wastes_features`/`wastes_monsters`；位置列悬停带该层怪/干扰摘要，问题行带橙色感叹号 `issue_icon`（`initStyleOption` 图标放字后）。
+  - 海墟信物列按上游显示本期金色信物全名（`TOKEN_GOLD`/`find_token`/`pick_label`，旧「黄金信物2」/半截名按名字对），全自动分析下信物/增幅列灰掉。
+  - 选轴格按上游：`PickCombo.tag/set_tag/paintEvent` 右侧小字写类别/要下载/共几份（`axis_tag`）、`current_axis_value` 兼容旧轴 id、自动默认选无新版那份；
+    带配置轴的 `details` 卡片悬停（rev2 已有）+ 选轴面板「有新版本的包」提示（`superseded`）。
+  - 配队表按内容定高（`_fit_plan_table`，表内不再出竖滚动条，整页一起滚）；全自动分析隐藏手选开关/自动按钮/加队按钮（`_update_style_view` 逻辑并入 `_sync_style_captions`），
+    全自动下手动格子只提示「换回按配队表」(`_manual_blocked`)；`showEvent` 后台 `sync_workshop` 跟随工坊索引（`_sync_workshop`），退出再回来自动重读。
+  - 测试 `tests/test_upstream_v4_0_18_ui.py` 6→7 项（深塔/海墟缓存选项、定高、轴格子小字、全自动拦截、后台同步工坊）→ 插件 10 模块 **174 项**。
 - **rev2（2027-01-02，待审核同号重建）——插件页签补齐上游 v4.0.18 EndgameTab UI（原「UI 未跟」补完）**：
   - 新增插件自有适配版 `coco_src/TableRowDrag.py`（上游 `gui/TableRowDrag.py` 逐字，命名空间归位）与 `coco_src/MatrixAidDialog.py`
     （上游 `gui/MatrixAidDialog.py` 改 `coco_src.*` 导入；头像/流式布局取插件自己 EndgameTab 的同款函数）；
