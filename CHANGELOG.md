@@ -2,10 +2,27 @@
 
 ## 3.0.7（2027-01-01，同步上游 coco-ww v4.0.18 自动矩阵「算力支援」/定位/实拍卡面认人 + 刷4C 对齐宿主：头像图鉴 + 云游戏重启 + 名字学习过滤）
 
+- **rev2（2027-01-02，待审核同号重建）——插件页签补齐上游 v4.0.18 EndgameTab UI（原「UI 未跟」补完）**：
+  - 新增插件自有适配版 `coco_src/TableRowDrag.py`（上游 `gui/TableRowDrag.py` 逐字，命名空间归位）与 `coco_src/MatrixAidDialog.py`
+    （上游 `gui/MatrixAidDialog.py` 改 `coco_src.*` 导入；头像/流式布局取插件自己 EndgameTab 的同款函数）；
+    `tools/sync_upstream.py` 的 `NOT_MIRRORED` 注释同步（上游 GUI 文件仍不直接镜像，适配版放 `coco_src/`）。
+  - **配队表整行拖动**：矩阵配队表一行一张圆角卡片（六点把手、悬停高亮），按住整行可拖到同子模式别的位置——
+    `CellWidgetDelegate` 卡片绘制 + `TableRowDrag`（`set_cards`/`watch`/`refresh`/`cancel`）；`_on_row_moved`/`_place_rows` 把人、轴、算力支援
+    按新位置记成手选并重算核对（全自动分析不看手选、不能拖）。
+  - **增幅列「算力支援」**：奇点扩张行末多「算力支援…」项（`AID_CHOICE`）；选中弹 `AidPickDialog` 挑献祭三人（每期限 2 次、自己队/已手选/已献祭的人锁定），
+    存 `options['matrix_aids']`；取消退回原项；换人、换队（`_drop_aid`）、删队（位置前移）、全部改回自动同步清移；`plan.aids` 驱动该格显示三人头像与提示。
+  - **定位 UI**：选轴面板按类型筛的那排并入定位（`PICK_KIND_LABELS = KIND_LABELS + STYLE_ZH`，新增 椰果/海墟上半）；`PickChoice.kind = entry.style or entry.kind`；
+    带 `details` 的轴悬停显示配置卡片（头像/号位/样本链数/共效/武器/场景/说明，`details_card_text`，notes 300 字截断）；
+    `team_zh` 显示的模态改用 `entry.play_modes`；全自动分析下位置列不标「手选」。
+  - **开打前门禁**：`EndgameTab._toggle_matrix` 与 `HomeTab._on_onetime_action` 接 `ask_matrix_aid`（仅全自动分析 + 奇点扩张 + 非暂停 + 非排练才弹窗；
+    按配队表直接放行并清 `aid_plan`）。
+  - 测试：新增 `tests/test_upstream_v4_0_18_ui.py` 6 项（定位标签 / 详情卡 / 矩阵卡片+拖动+算力支援+定位 kind / 删队移位与全部改回自动 / ask 门禁 + HomeTab 放行 / AidPickDialog 选三人）
+    → 插件 10 模块 **173 项**；插件文件 169 → **171**（内置副本同步）。
+
 - **上游同步**：工作区 `coco-ww` 由 `v4.0.15` 更新到 **v4.0.18**（`src/` 194 → **198** 个 py；`tools/sync_upstream.py` 预检：
   上游 198 / 镜像 144：**clean 109、adapted 21、已知不镜像 68、upstream-new 0、mirror-only 0**）。
-- **不镜像**：上游新增 `gui/MatrixAidDialog.py`（选献祭三人的对话框）、`gui/TableRowDrag.py`（配队表整行拖动）是上游 GUI 页签/对话框用，
-  本插件页签自带 GUI 不镜像 → 登记 `NOT_MIRRORED`（66 → 68）；`char/TeamDetails.py`、`char/TeamVariants.py` 上游已有，移出 `LOCAL_ONLY`。
+- **不镜像**：上游新增 `gui/MatrixAidDialog.py`（选献祭三人的对话框）、`gui/TableRowDrag.py`（配队表整行拖动）不直接镜像（rev2 起适配版在插件自有 `coco_src/` 同名模块）
+  → 登记 `NOT_MIRRORED`（66 → 68）；`char/TeamDetails.py`、`char/TeamVariants.py` 上游已有，移出 `LOCAL_ONLY`。
 - **采纳上游改动（镜像 16 个文件 + 2 个新文件）**：
   - 自动矩阵 S3 **「算力支援」**（特殊回路献祭三名未耗疲劳的限定五星、1.45 倍）：新增镜像 `endgame/matrix_aid.py`（选人/估分逻辑）与
     `endgame/workshop_sync.py`（三个本开打前后台拉一次工坊索引、连不上用上次）；`settings.py` 新增 `matrix_aids` 选项与 `matrix_aids()`；
@@ -31,7 +48,7 @@
   - **名字学习过滤修复**（2026-12-31「日日」事件：同屏两帧误读被计 2 次学进下拉）：学习按滚动位置（按钮高度序列）去重，同一屏只算 1 屏；
     ≥3 字名要 2 个不同滚动位置、2 字名要 3 个；按名字翻完找不到自动 `BossBook.forget_name` 剔除（种子名不删）；宿主 `BookSelect`/`BossBook` 同步同改。
 - **测试**：新增 `tests/test_upstream_v4_0_18.py` 13 项（学习过滤 4 / 头像图鉴桥接 7 / 云重启 2）→ 插件 9 模块 **167 项**（keybar 64 + settings 5 + combat 37 + contract 5 + sync 5 + cleanup 8 + guard 24 + v4_0_15 6 + v4_0_18 13）。
-- 上游新测试（`test_endgame_matrix_aid.py` 等依赖 `tests/data` 图集）沿用不整目录同步口径；插件自有 `EndgameTab.py` 未跟进上游新增的算力支援/定位/拖动 UI（核心逻辑已同步，UI 后续按需补）；上游删掉的 MatrixTask `CONFIG_RETRY`/`CONFIG_LUCK`/`CONFIG_COCO` 三个旧常量在插件 `EndgameTab.py` 用本地回退键名接管（旧控件保留、任务侧不再消费），修插件页签 hideEvent 抛 AttributeError 导致停用插件异常。
+- 上游新测试（`test_endgame_matrix_aid.py` 等依赖 `tests/data` 图集）沿用不整目录同步口径；插件自有 `EndgameTab.py` 的算力支援/定位/拖动 UI 在 rev2 补齐（见上）；上游删掉的 MatrixTask `CONFIG_RETRY`/`CONFIG_LUCK`/`CONFIG_COCO` 三个旧常量在插件 `EndgameTab.py` 用本地回退键名接管（旧控件保留、任务侧不再消费），修插件页签 hideEvent 抛 AttributeError 导致停用插件异常。
 
 ## 3.0.6（2026-12-30，同步上游 coco-ww v4.0.11 → v4.0.15：自动矩阵 S3 适配 + 挑战场地防误点 + 世界流程首领副本重开；悬浮大地图不镜像）
 
