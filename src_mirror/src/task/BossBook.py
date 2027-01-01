@@ -297,3 +297,32 @@ def learn_names(category, observed):
     except Exception as e:
         logger.warning(f'write {LEARNED_FILE} failed: {e}')
     return new_names
+
+
+def forget_name(category, name):
+    """从学到的名字里删掉一个（按名字模糊匹配）；种子表里的删不掉。返回是否删了。
+
+    学新 Boss 名字靠 OCR 跨屏读到才记下，仍可能把误读记进去（2026-12-26 战歌重奏学到过「日日」）：
+    按名字在列表里翻完都找不到时调用这里自动剔除，下拉框不再被脏名字占着。"""
+    data = _read_learned()
+    names = data.get(category)
+    if not isinstance(names, list):
+        return False
+    seeds = SEED_NAMES.get(category, ())
+    kept, removed = [], False
+    for n in names:
+        if isinstance(n, str) and same_name(n, name) and not any(same_name(n, seed) for seed in seeds):
+            removed = True
+            continue
+        kept.append(n)
+    if not removed:
+        return False
+    data[category] = kept
+    try:
+        os.makedirs(os.path.dirname(LEARNED_FILE), exist_ok=True)
+        with open(LEARNED_FILE, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logger.warning(f'write {LEARNED_FILE} failed: {e}')
+        return False
+    return True

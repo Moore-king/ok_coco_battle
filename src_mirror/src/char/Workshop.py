@@ -42,6 +42,7 @@ WORKSHOP_BASE_URLS = (
     f"https://fastly.jsdelivr.net/gh/{WORKSHOP_REPO}@{WORKSHOP_BRANCH}/",
 )
 WORKSHOP_TIMEOUT = 8
+WORKSHOP_INDEX_BYTES = 5_000_000
 WORKSHOP_USER_AGENT = "ok-wuthering-waves"
 # 空串 = 原始 GitHub; 其余是国内可用的加速前缀(与 ok-team-workshop-GB 的 WorkshopNet 一致)
 MIRROR_PREFIXES = ("", "https://ghfast.top/", "https://gh-proxy.com/")
@@ -418,6 +419,14 @@ def fetch_all_workshop_teams(force=False):
     # 有源失败时只短缓存, 免得残缺并集留 12 小时
     _cache_write(MERGED_CACHE_KEY, all_codes, ttl=None if not failures else FALLBACK_TTL)
     return all_codes
+
+
+def fetch_workshop_index():
+    """拉一次整份工坊索引(三源并发并集, 强制联网) -> (一条条代码, 内容是几点的)。
+
+    上游 v4.0.18 起 axis_catalog.update_workshop_codes 用这个: taken 记作缓存文件的修改时间,
+    之后拿到的索引比缓存旧就不盖掉。本插件三源并集本身就取最新, taken 按拉到的当时算。"""
+    return fetch_all_workshop_teams(force=True), time.time()
 
 
 def fetch_workshop_codes(team):

@@ -203,10 +203,13 @@ def read_team_char_code(team, char_cls):
     return read_folder_char_code(path.parent, team, char_cls)
 
 
-def read_folder_char_code(folder, team, char_cls):
+def read_folder_char_code(folder, team, char_cls, as_axis=False):
     """目录(队伍目录, 或者打本覆盖用的存档目录)里 char_cls 跑起来是哪份代码: 没有文件,
-    或者是内置模式下的内置代码副本, 就是现在的内置代码; 否则是文件里写的。"""
+    或者是内置模式下的内置代码副本, 就是现在的内置代码; 否则是文件里写的。
+    as_axis: 打本挑中了这个目录里的轴, 目录切在内置也按导入的那份(见 axis_switched_off)。"""
     class_names = normalize_team(team)
+    if as_axis and axis_switched_off(folder, class_names):
+        return (Path(folder) / f"{char_cls.__name__}{TEAM_IMPORT_SUFFIX}").read_text(encoding="utf-8")
     path = Path(folder) / f"{char_cls.__name__}.py"
     if path.is_file():
         code = path.read_text(encoding="utf-8")
@@ -221,6 +224,29 @@ _COCO_SRC_IMPORT_RE = re.compile(r"(?m)^([ \t]*(?:from|import)[ \t]+)coco_src(?=
 def _to_src_imports(text):
     """把插件镜像里改写成 coco_src 的 import 还原回 src（与上游/工坊/队伍包一致）。"""
     return _COCO_SRC_IMPORT_RE.sub(r"\1src", text)
+
+
+
+
+def axis_switched_off(folder, team):
+    """目录里有导入的轴, 但切在「内置代码」: 三个人都有导入副本、没写导入模式, .py 全是内置代码副本, 轴在 .import.py 里。
+    这个切换只管平时的自动战斗; 打本挑中这份轴时照样要跑它(12-30 矩阵实机: 挑中穗洛绯 1.1.2, 队伍切在内置, 跑成了内置代码)。
+    内置模式下手改过 .py 的不算, 照旧跑手改的; 导入的三份都是内置代码出过的版本也不算(没有另一份轴)。"""
+    class_names = normalize_team(team)
+    folder = Path(folder)
+    if (_read_manifest_in(folder) or {}).get("code_mode") == TEAM_CODE_MODE_IMPORT:
+        return False
+    if not all((folder / f"{name}{TEAM_IMPORT_SUFFIX}").is_file() for name in class_names):
+        return False
+    differs = False
+    for class_name, char_cls in _team_char_classes(class_names).items():
+        path = folder / f"{class_name}.py"
+        if path.is_file() and not _runs_builtin_code(folder, class_names, char_cls, path.read_text(encoding="utf-8")):
+            return False
+        imported = (folder / f"{class_name}{TEAM_IMPORT_SUFFIX}").read_text(encoding="utf-8")
+        differs = differs or not _is_builtin_copy(imported, char_cls, {})
+    return differs
+
 
 
 def _normalize_code(code):
@@ -719,7 +745,7 @@ def load_team_char_class(char_cls, team, folder=None):
     内置模式下队伍目录里的是切过去时写的内置代码副本, 内置代码后来更新了副本就旧了: 照样用现在的内置类,
     手改过的(对不上记下的摘要)才当自定义代码加载(见 _is_builtin_copy)。
 
-    folder 是打本任务的代码覆盖(平时不传): 一个目录 = 这次从那里加载(存档里的轮椅版之类),
+    folder 是打本任务的代码覆盖(平时不传): 一个目录 = 这次从那里加载(存档里的轮椅版之类; 目录切在内置也跑导入的轴),
     TEAM_CODE_OVERRIDE_BUILTIN = 这次用内置代码。configs/custom_teams 一个文件都不动, 任务结束不传了就恢复。
     """
     class_names = normalize_team(team)
@@ -729,9 +755,12 @@ def load_team_char_class(char_cls, team, folder=None):
         return char_cls
     base = Path(folder) if folder else get_custom_team_folder(class_names)
     path = base / f"{char_cls.__name__}.py"
-    if not path.exists():
-        return char_cls
     try:
+        if folder and axis_switched_off(base, class_names):
+            return _load_team_char_class_from_file(char_cls, class_names,
+                                                   base / f"{char_cls.__name__}{TEAM_IMPORT_SUFFIX}", from_override=True)
+        if not path.exists():
+            return char_cls
         if _runs_builtin_code(base, class_names, char_cls, path.read_text(encoding="utf-8")):
             return char_cls
         return _load_team_char_class_from_file(char_cls, class_names, path, from_override=bool(folder))

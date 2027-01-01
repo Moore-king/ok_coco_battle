@@ -51,10 +51,13 @@ NOT_MIRRORED = {
     'mapoverlay/route.py', 'mapoverlay/search.py', 'mapoverlay/track.py', 'mapoverlay/trails.py',
     'mapoverlay/trust.py', 'mapoverlay/watermark.py', 'mapoverlay/whichmap.py', 'mapoverlay/window.py',
     'mapoverlay/worker.py', 'mapoverlay/workshop.py', 'mapoverlay/world.py',
+    # 2027-01-01 上游 v4.0.16~v4.0.18 新增矩阵「算力支援」：gui/MatrixAidDialog.py（选献祭三人对话框）与
+    # gui/TableRowDrag.py（配队表整行拖动）是上游 GUI 页签/对话框用的，本插件页签自带 GUI、不镜像。
+    'gui/MatrixAidDialog.py', 'gui/TableRowDrag.py',
 }
 
 LOCAL_ONLY = {
-    'char/TeamDetails.py', 'char/TeamVariants.py', 'char/Workshop.py', 'char/builtin_code_history.json',
+    'char/Workshop.py', 'char/builtin_code_history.json',
     'char/__init__.py', 'combat/__init__.py', 'task/__init__.py',
     'task/BaseCombatTaskOk.py', 'task/DailyTask.py', 'task/DiagnosisTask.py', 'task/DomainTask.py',
     'task/FarmMapTask.py', 'task/FiveToOneTask.py', 'task/MultiAccountConfigTask.py',

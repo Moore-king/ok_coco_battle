@@ -1399,6 +1399,7 @@ class BaseWWTask(BaseTask):
                 if row.nest:
                     scan['nests'].add(key)
                 scan['reads'][key] = scan['reads'].get(key, 0) + 1
+                scan['screens'].setdefault(key, set()).add(page.sig[0] if page.sig else ())
                 if not any(BossBook.same_name(row.name, s) for s in scan['seen']):
                     scan['seen'].append(row.name)
             if target:
@@ -1414,8 +1415,8 @@ class BaseWWTask(BaseTask):
         # reads: 规范化文本 -> 读到次数，学新名字只认读到 2 次的，防 OCR 错字进下拉框；
         # no_button: 看到了但没按钮的目标；fixed_y: 不跟着列表滚的提示条高度；prev: 上一次读到的字和按钮（认提示条用）
         # scroll_xs: 滚轮放哪（第一个滚不动换第二个，能滚的那个换到前面）
-        scan = {'seen': [], 'nests': set(), 'reads': {}, 'no_button': set(), 'fixed_y': [], 'prev': None,
-                'scroll_xs': list(BaseWWTask.BOOK_SCROLL_XS)}
+        scan = {'seen': [], 'nests': set(), 'reads': {}, 'screens': {}, 'no_button': set(), 'fixed_y': [],
+                'prev': None, 'scroll_xs': list(BaseWWTask.BOOK_SCROLL_XS)}
         if keep:
             scan['no_button'] |= keep['no_button']
             for key in ('fixed_y', 'prev', 'scroll_xs'):
@@ -1550,7 +1551,7 @@ class BaseWWTask(BaseTask):
             if hit is None and page.sig == sig:
                 break  # 两处都翻不动了，到底
             sig = page.sig
-        self._learn_book_names(category, scan['seen'], scan['reads'], scan['nests'])
+        self._learn_book_names(category, scan['seen'], scan['reads'], scan['nests'], scan['screens'])
         if hit is not None:
             label = BossBook.option_label(category, BossBook.display_name(hit.name))
             button = BossBook.BUTTON_LABEL[hit.kind]
@@ -1565,12 +1566,26 @@ class BaseWWTask(BaseTask):
             raise Exception(self.tr('boss book: {wanted} is in the list but has no Go/Challenge button').format(
                 wanted=wanted))
         names = '、'.join(BossBook.option_label(category, BossBook.display_name(s)) for s in scan['seen'])
+        if target and BossBook.forget_name(category, BossBook.realm_of(target)):
+            logger.info(f'boss book: forgot learned name {BossBook.realm_of(target)!r}, not in the list')
         raise Exception(self.tr('boss book: {wanted} not found, list has: {names}').format(wanted=wanted, names=names))
 
-    def _learn_book_names(self, category, seen, reads, nests):
+    def _learn_book_names(self, category, seen, reads, nests, screens=None):
         if self.game_lang != 'zh_CN':
             return  # 下拉框是中文名，外文客户端读到的名字不往里记
-        stable = [s for s in seen if reads.get(BossBook.norm(s), 0) >= 2 and BossBook.norm(s) not in nests]
+        if screens is None:
+            stable = [s for s in seen if reads.get(BossBook.norm(s), 0) >= 2 and BossBook.norm(s) not in nests]
+        else:
+            # 学新名字：同一个滚动位置上连读两帧只算同一屏（同一次 OCR 误读会被读两遍，不能算「稳定」）；
+            # 要跨不同滚动位置都读到才学；2 字名误读更多（12-26 战歌重奏学到过「日日」），要多屏才认。
+            stable = []
+            for s in seen:
+                key = BossBook.norm(s)
+                if not key or key in nests:
+                    continue
+                need = 2 if len(key) >= 3 else 3
+                if len(screens.get(key, ())) >= need:
+                    stable.append(s)
         new_names = BossBook.learn_names(category, stable)
         if new_names:
             self.log_info(self.tr('boss book: new bosses found {names}, restart to pick them').format(

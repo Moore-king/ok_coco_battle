@@ -1,5 +1,38 @@
 # CHANGELOG
 
+## 3.0.7（2027-01-01，同步上游 coco-ww v4.0.18 自动矩阵「算力支援」/定位/实拍卡面认人 + 刷4C 对齐宿主：头像图鉴 + 云游戏重启 + 名字学习过滤）
+
+- **上游同步**：工作区 `coco-ww` 由 `v4.0.15` 更新到 **v4.0.18**（`src/` 194 → **198** 个 py；`tools/sync_upstream.py` 预检：
+  上游 198 / 镜像 144：**clean 109、adapted 21、已知不镜像 68、upstream-new 0、mirror-only 0**）。
+- **不镜像**：上游新增 `gui/MatrixAidDialog.py`（选献祭三人的对话框）、`gui/TableRowDrag.py`（配队表整行拖动）是上游 GUI 页签/对话框用，
+  本插件页签自带 GUI 不镜像 → 登记 `NOT_MIRRORED`（66 → 68）；`char/TeamDetails.py`、`char/TeamVariants.py` 上游已有，移出 `LOCAL_ONLY`。
+- **采纳上游改动（镜像 16 个文件 + 2 个新文件）**：
+  - 自动矩阵 S3 **「算力支援」**（特殊回路献祭三名未耗疲劳的限定五星、1.45 倍）：新增镜像 `endgame/matrix_aid.py`（选人/估分逻辑）与
+    `endgame/workshop_sync.py`（三个本开打前后台拉一次工坊索引、连不上用上次）；`settings.py` 新增 `matrix_aids` 选项与 `matrix_aids()`；
+    `matrix_cards.py` `AID_TITLE='算力支援'`/`AID_GAIN=1.45`；`planner.py`（`matrix_aids` 献祭占位、`keep_ready` 全自动先保现成队、海墟上半专用轴）；
+    `matrix_model.py`/`matrix_run.py`/`MatrixTask.py`（按配队表打矩阵照表上打、开跑前把游戏切前台、开打前 `follow_workshop`、全自动凹分顺序 椰果→进阶→轮椅、
+    打崩的局不拉低估分、重打没点上再点）；`formation.py`（实拍卡面 `CARD_BACK=(58,52,44)` 整块比，没截过卡面的角色/皮肤也认得出；
+    `fatigue_readers()` 1080p 先放大再读疲劳数字；金箭头遮挡掩码；`unknown_cards(..., target=)`；`AID_CIRCLES`/`AID_LIST` 等）；
+    `axis_catalog.py`（作者/工坊「定位」`style` 定 kind：椰果/轮椅/进阶/海墟上半、`is_middle`、`text_kind`；`save_workshop_codes(..., taken)` 记内容时间、
+    `update_workshop_codes` 拉到比缓存旧不盖掉、`workshop_cache_stamp` 改内容校验码 crc32；`refresh_workshop_codes` 改走 `fetch_workshop_index`）；
+    `char/TeamDetails.py`/`TeamVariants.py`/`gui/team_details_i18n.py`（定位/详情/变体新字段）；`char/CustomCharLoader.py`（`axis_switched_off`：队伍切在内置时打本挑中的轴照样跑导入代码；
+    `read_folder_char_code(as_axis)`）；`endgame/team_code.py`（配合 `axis_switched_off` 与 `as_axis` 摘要）；`task/TowerTask.py`/`WastesTask.py`（`game_to_front=True`、
+    开打前 `follow_workshop`、`unknown_cards(..., target=)`；保留 GB 宏无怪兜底 `macro_enemy_idle`）。
+  - **GB 适配保留/移植**：`char/Workshop.py` 保留三源并集/镜像/缓存重写，新增上游 v4.0.18 接口 `WORKSHOP_INDEX_BYTES` + `fetch_workshop_index()`（三源强制刷新，taken=当时）；
+    `char/CustomCharLoader.py` 保留 coco_src 命名空间改写（`_to_src_imports`/`rewrite_team_code_imports`）；`endgame/axis_catalog.py` 保留 `local_catalog_stamp()`；
+    `endgame/planner.py` 保留 `best_packing` 内联快路径（并入上游 `worth` 参数）；`endgame/team_code.py` 保留 `apply_workshop_archive`/`download_workshop_entries` 拆分（并入 `axis_switched_off` 分支）。
+  - **宿主资源**：上游新增 `assets/char_heads/cards/*.png` 46 张实拍卡面 → 同步进 OKWW-GB `working/assets/char_heads/cards/`（头像 75 → 121 张，`git add -f`）。
+- **刷 4C 对齐宿主（本插件是默认在用的主路径 —— 一般人不会停用 ok_coco_battle，故把宿主 v4.0.3+ 的强项补进插件；桥接层 `coco_src/combat_tasks.py`，旧宿主缺模块静默降级）**：
+  - **头像图鉴选 Boss**：战歌重奏/讨伐强敌复用宿主 `src.task.boss_picker`（`_weekly_portrait`/`_field_portrait` 编号、头像下拉+补录+自动切战斗配置）；
+    旧 `Weekly Boss Name`/`Boss Challenge Name` 配置 `post_init` 自动迁移为图鉴编号（隐藏保留）；`click_book_target_by_name` 在选了图鉴目标时走 `BossRows.select`
+    模板逐行匹配（不按位置猜）；没选/外文/旧宿主回退镜像按名字/序号；**特异梦魇继续按名字选**（上游图鉴不覆盖）。
+  - **云游戏出错重启**：`Cloud Error Restarts`（0/1/3/5，默认 0 关）同宿主 v4.0.3+：云鸣潮 + 传送进本 + 配置 >0 时，页面卡死/断线/识别超时类异常走宿主
+    `src.cloud_restart.run_with_cloud_restart`（关浏览器重开 → 等大世界 → 重跑刷 4C）；程序错误不重启。
+  - **名字学习过滤修复**（2026-12-31「日日」事件：同屏两帧误读被计 2 次学进下拉）：学习按滚动位置（按钮高度序列）去重，同一屏只算 1 屏；
+    ≥3 字名要 2 个不同滚动位置、2 字名要 3 个；按名字翻完找不到自动 `BossBook.forget_name` 剔除（种子名不删）；宿主 `BookSelect`/`BossBook` 同步同改。
+- **测试**：新增 `tests/test_upstream_v4_0_18.py` 13 项（学习过滤 4 / 头像图鉴桥接 7 / 云重启 2）→ 插件 9 模块 **167 项**（keybar 64 + settings 5 + combat 37 + contract 5 + sync 5 + cleanup 8 + guard 24 + v4_0_15 6 + v4_0_18 13）。
+- 上游新测试（`test_endgame_matrix_aid.py` 等依赖 `tests/data` 图集）沿用不整目录同步口径；插件自有 `EndgameTab.py` 未跟进上游新增的算力支援/定位/拖动 UI（核心逻辑已同步，UI 后续按需补）。
+
 ## 3.0.6（2026-12-30，同步上游 coco-ww v4.0.11 → v4.0.15：自动矩阵 S3 适配 + 挑战场地防误点 + 世界流程首领副本重开；悬浮大地图不镜像）
 
 - **上游同步**：工作区 `coco-ww` 由 `v4.0.11` 更新到 **v4.0.15**（`logs/update.log` 实测 12-30 22:59 替换 53 文件；`src/` 152 → **194** 个 py）。

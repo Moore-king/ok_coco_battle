@@ -3,6 +3,7 @@
 配队挑中的是一份轴(AxisEntry), 打本时要落到一个能加载的地方:
     内置标准队 / 按定位凑的   → 'builtin': 这队这次用内置代码, 队伍目录里有自定义代码也不用
     本地正在生效的就是这份    → 不覆盖, 照常从 configs/custom_teams 加载
+    生效的是这份、但切在内置  → 还是那个队伍目录, 当覆盖用: 加载时读里面的导入代码(axis_switched_off)
     本地存档里有              → 那个存档目录
     只有工坊有                → 先下到存档(不动生效的那份), 再用存档目录
 
@@ -18,7 +19,9 @@ from pathlib import Path
 
 from ok import Logger
 
-from coco_src.char.CustomCharLoader import TEAM_CODE_OVERRIDE_BUILTIN, get_custom_team_folder, normalize_team
+from coco_src.char.CustomCharLoader import (
+    TEAM_CODE_OVERRIDE_BUILTIN, axis_switched_off, get_custom_team_folder, normalize_team,
+)
 from coco_src.combat.AxisWatch import f_settings
 from coco_src.endgame.characters import team_zh
 
@@ -69,6 +72,9 @@ def apply_workshop_archive(entry, info):
     variant_id, added = add_variant_from_archive(info)
     live = get_custom_team_folder(entry.members)
     if live.is_dir() and variant_id == active_variant_id(entry.members):
+        if axis_switched_off(live, entry.members):
+            logger.info(f'endgame: {entry.filename} is in {entry.team_key} but switched to built in, use its imported code')
+            return replace(entry, local_folder=str(live), is_live=False, variant_id=variant_id)
         logger.info(f'endgame: {entry.filename} is the live code of {entry.team_key}')
         return replace(entry, local_folder=str(live), is_live=True, variant_id=variant_id)
     folder = get_variant_root(entry.members) / variant_id
@@ -125,7 +131,8 @@ def download_workshop_entries(entries, workers=2):
 def code_tag(entry):
     """这份轴打的时候实际跑的代码的指纹(10 位摘要), 出分模型拿它分「换没换过代码」(matrix_model.code_weight):
     几个人各自加载的角色代码(队伍目录或存档里的 <类名>.py, 没有就是内置的)连起来取摘要, 内置标准队就是几个人的内置代码。
-    内置模式的目录里放的内置代码副本跑的是现在的内置代码(见 CustomCharLoader.read_folder_char_code), 按现在的算。
+    内置模式的目录里放的内置代码副本跑的是现在的内置代码(见 CustomCharLoader.read_folder_char_code), 按现在的算;
+    挑中的是里面导入的轴(不是生效中)时按导入的算。
     共用的模块(MacroKit 之类)不算。还没下到本地的、找不到的、读不了的: ''(不知道, 不分)。"""
     status = code_status(entry)
     if status in (CODE_DOWNLOAD, CODE_MISSING):
@@ -137,7 +144,8 @@ def code_tag(entry):
         digest = hashlib.md5()
         for name in sorted(entry.members):
             text = read_builtin_char_code(classes[name]) if status == CODE_BUILTIN \
-                else read_folder_char_code(entry.local_folder, entry.members, classes[name])
+                else read_folder_char_code(entry.local_folder, entry.members, classes[name],
+                                           as_axis=status == CODE_VARIANT)
             digest.update(f'{name}\n{text.replace(chr(13) + chr(10), chr(10))}\n'.encode('utf-8'))
     except Exception as e:  # noqa: BLE001 算不出来就当不知道
         logger.warning(f'endgame: code tag of {entry.team_key} failed: {e}')

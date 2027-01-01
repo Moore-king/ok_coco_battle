@@ -26,6 +26,7 @@ src.task.AutoCombatTask / src.task.FarmEchoTask 用的是另一套角色实现�
    ② 按 F 后只短暂确认一次领奖弹窗（0.2s + 0.4s；原版 1s + 1.5s 轮询，声骸吸收无领奖窗必等满）；
    ③ 走路顺序保持镜像原版「先退 1 秒 → 再进 3 秒」（不覆写 walk_find_echo），方向覆盖不退化。
 """
+import importlib
 import os
 import re
 import time
@@ -34,6 +35,7 @@ from ok import Logger
 from ok.util.config import Config
 from ok.util.file import get_relative_path, read_json_file
 
+from coco_src.task import BossBook
 from coco_src.task.AutoCombatTask import AutoCombatTask as _CocoAutoCombatTask
 from coco_src.task.FarmEchoTask import FarmEchoTask as _CocoFarmEchoTask
 from coco_src.task.task_icons import task_icon
@@ -122,17 +124,53 @@ def hide_legacy_serial_settings(task):
         task.config_type[key] = {'hidden': True}
 
 
+# ---- 宿主 v4.0.3+ 能力（旧宿主缺模块时静默降级，插件仍能加载）----
+CLOUD_RESTART_DEFAULT = '0'
+
+
+def _host_module(name):
+    """取宿主模块（如 src.task.boss_picker / src.cloud_restart）；旧宿主没有就返回 None。"""
+    try:
+        return importlib.import_module(name)
+    except Exception:
+        return None
+
+
+def _cloud_auto_restart_enabled(task) -> bool:
+    """云鸣潮 + 传送进本 + 用户把「Cloud Error Restarts」调大于 0 时才自动重启浏览器续刷。
+
+    同宿主 v4.0.3 FarmEchoTask._cloud_auto_restart_enabled：本地客户端 / 没开传送 / 一条龙顺手调用
+    （DailyTask 调 run 时 executor.current_task 不是自己）都不重启；重开浏览器要重新排队，默认关。
+    """
+    try:
+        if getattr(getattr(task, 'executor', None), 'current_task', task) is not task:
+            return False
+        teleport = getattr(task, 'teleport_to_boss_enabled', None)
+        is_browser = getattr(task, 'is_browser', None)
+        if not (teleport and teleport() and is_browser and is_browser()):
+            return False
+        cloud = _host_module('src.cloud_restart')
+        return cloud is not None and cloud.restart_limit(task) > 0
+    except Exception as error:  # noqa: BLE001 设备就绪前取不到，按不启用
+        logger.debug(f'farm 4c cloud restart check failed: {error}')
+        return False
+
+
 class FarmEchoTask(_CocoFarmEchoTask):
     """coco 引擎刷4C声骸（宿主战斗提供者替换 src.task.FarmEchoTask）。"""
 
     COCO_CONFIG_NAME = 'CocoFarmEchoTask'
     LEGACY_CONFIG_NAME = 'FarmEchoTask'
 
+    CLOUD_RESTART_OPTIONS = ['0', '1', '3', '5']
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # 旧「传送到第几个周常Boss/Boss挑战/特异梦魇」不在设置页出现（v3.0.1）：
-        # 选 Boss 走上面的 Boss 名字下拉；序号只留给旧配置一次性换算与外文兜底。
+        # 选 Boss 走 Boss 名字下拉 / 头像图鉴；序号只留给旧配置一次性换算与外文兜底。
         hide_legacy_serial_settings(self)
+        self._add_gb_options()
+        self._setup_portrait_picker()
         # 宿主原生刷4C归在 Daily Activities 分组；保持任务页分组一致
         self.group_name = 'Daily Activities'
         self.group_icon = task_icon('category-daily')
@@ -140,6 +178,110 @@ class FarmEchoTask(_CocoFarmEchoTask):
 
     def load_config(self):
         _load_plugin_config(self, self.COCO_CONFIG_NAME, self.LEGACY_CONFIG_NAME)
+
+    # ---- GB 选项与能力对齐宿主（v3.0.7）：云游戏出错重启 + 4C 头像图鉴选 Boss ----
+    def _add_gb_options(self):
+        """云游戏出错重启次数（同宿主 v4.0.3+ FarmEchoTask；默认 0 关闭）。"""
+        self.default_config.setdefault('Cloud Error Restarts', CLOUD_RESTART_DEFAULT)
+        self.config_description.update({
+            'Cloud Error Restarts': 'Cloud game only: how many times the browser may restart after a freeze, '
+                                    'a disconnect or a screen that keeps timing out, before the task stops. '
+                                    '0 keeps the old behaviour (no restart). Entering the cloud game again can '
+                                    'queue or use play time, so this is off by default.',
+        })
+        self.config_type['Cloud Error Restarts'] = {'type': "drop_down",
+                                                    'options': list(self.CLOUD_RESTART_OPTIONS)}
+
+    def _setup_portrait_picker(self):
+        """宿主 v4.0.3+ 有 boss_picker：战歌重奏/讨伐强敌改用头像图鉴选（与宿主原生任务同一套模板/补录/
+        自动切战斗配置）；旧宿主没有就沿用镜像的按名字下拉。特异梦魇两边都按名字选（上游图鉴不覆盖）。"""
+        picker = _host_module('src.task.boss_picker')
+        self._boss_picker = picker
+        if picker is None:
+            return
+        for key in picker.IDS.values():
+            self.default_config.setdefault(key, 0)
+        sub = self.config_type.get('Teleport to Boss', {}).get('sub_configs')
+        if isinstance(sub, dict):
+            sub['Weekly Challenge'] = ['Which Weekly Boss to Teleport', 'Boss Level']
+            sub['Boss Challenge'] = ['Which Boss Challenge to Teleport', 'Boss Level']
+        # 两个旧序号键交给宿主 boss_picker.install_ui 装头像选择器（先清掉 hidden）
+        for key in ('Which Weekly Boss to Teleport', 'Which Boss Challenge to Teleport'):
+            self.config_type[key] = {}
+        # GB 旧按名字选的配置键只给升级迁移：隐藏保留（旧配置不丢）
+        for key in ('Weekly Boss Name', 'Boss Challenge Name'):
+            self.config_type[key] = {'hidden': True}
+
+    def post_init(self):
+        try:
+            super().post_init()
+        except Exception:  # noqa: BLE001
+            pass
+        if getattr(self, '_boss_picker', None) is not None:
+            self._migrate_name_selection_to_portrait()
+            self._install_portrait_ui()
+
+    def _migrate_name_selection_to_portrait(self):
+        """旧配置按名字选的战歌/讨伐 Boss → 头像图鉴编号（同名表 1:1，OCR 异体字归一）。"""
+        picker = self._boss_picker
+        try:
+            for mode, name_key in ((picker.WEEKLY, 'Weekly Boss Name'), (picker.FIELD, 'Boss Challenge Name')):
+                if self.config.get(picker.IDS[mode], 0):
+                    continue
+                realm = BossBook.realm_of(self.config.get(name_key) or '')
+                if not realm:
+                    continue
+                wanted = BossBook.norm(realm)
+                code = next((i for i, label in enumerate(picker.NAMES[mode], start=1)
+                             if BossBook.norm(label) == wanted), None)
+                if code:
+                    logger.info(f'migrate {name_key}={realm} -> {picker.IDS[mode]}={code}')
+                    self.config[picker.IDS[mode]] = code
+        except Exception as e:  # noqa: BLE001 迁移失败不挡任务
+            logger.warning(f'migrate legacy boss selection failed: {e}')
+
+    def _install_portrait_ui(self):
+        picker = self._boss_picker
+        try:
+            locale = self.executor.locale
+            language = locale.name() if hasattr(locale, 'name') else str(locale)
+            if language == 'zh_CN' or self.game_lang == 'zh_CN' or any(
+                    self.config.get(key) for key in picker.IDS.values()):
+                picker.install_ui(self)
+        except Exception as exc:  # noqa: BLE001
+            logger.info(f'Boss portrait editor unavailable: {exc}')
+
+    def click_book_target_by_name(self, category, target='', serial=0, max_pages=30):
+        """选了头像图鉴目标（战歌重奏/讨伐强敌）时按头像+标题模板逐行找人（不按位置猜）；
+        否则走上游镜像的按名字/序号选择（特异梦魇 / 外文客户端 / 旧宿主）。"""
+        picker = getattr(self, '_boss_picker', None)
+        selection = None
+        if picker is not None and self.config.get('Teleport to Boss') in picker.IDS:
+            selection = picker.selected(self.config)
+        if selection is None:
+            return super().click_book_target_by_name(category, target, serial, max_pages)
+        if self.game_lang != 'zh_CN':
+            raise RuntimeError('F2 portrait matching requires a Simplified Chinese game client')
+        mode, code, name, sample = selection
+        button = picker.BossRows.select(self, mode, name, sample)
+        self.draw_boxes(boxes=button, color='red')
+        self.click(button, after_sleep=.8)
+        self.book_button_kind = None
+        self.info_set('Teleport to Boss', f'{mode} {name}')
+        logger.info(f'boss book: clicked portrait target {name}')
+        return name
+
+    def run(self, retries=3):
+        """云鸣潮 + 传送进本 + 「Cloud Error Restarts」>0 时，出错重启浏览器再传送回首领续刷（同宿主 v4.0.3+）。"""
+        cloud = _host_module('src.cloud_restart')
+        if cloud is not None and _cloud_auto_restart_enabled(self):
+            self.log_info('cloud game: on error the browser will restart and teleport back to the boss')
+            return cloud.run_with_cloud_restart(self, lambda: self._farm_once(retries),
+                                                name=getattr(self, 'name', None))
+        return super().run(retries)
+
+    def _farm_once(self, retries=3):
+        return super().run(retries)
 
     # ---- 「重新挑战」点击复核（v3.0.2，群友 2026-12-26 反馈挂机 4 小时被一次空点击停掉） ----
     # 镜像 do_run 的副本内重开：send esc → wait_click_feature('claim_cancel_button_hcenter_vcenter',

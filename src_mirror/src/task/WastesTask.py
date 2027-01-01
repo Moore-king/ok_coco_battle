@@ -37,6 +37,7 @@ from coco_src.endgame.last_runs import save_last_run
 from coco_src.endgame.planner import WASTES_HALVES, WASTES_LABELS, WASTES_LOWER, WASTES_UPPER, plan_wastes
 from coco_src.endgame.roster import load_roster
 from coco_src.endgame.settings import load_settings, mode_style, plan_options, style_label
+from coco_src.endgame.workshop_sync import follow_workshop
 from coco_src.endgame.team_code import (
     build_overrides, ensure_local_copy, note_program_f_press, put_opener_on_field, use_team_code,
 )
@@ -114,6 +115,7 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     CONFIG_TOKENS = '自动换信物'
     CONFIG_SHOTS = '存过程截图'
 
+    game_to_front = True
     auto_refresh_team = True  # 上半打完过图换下半的队: 框架认出换了队重新认人
     # 角色列表和预览的布局: 海域详情页的(深塔的编队方法借过来用)
     list_layout = WASTES_LIST
@@ -204,6 +206,7 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         self.check_screen()
         self.info_set(self.name, '准备配队')
         try:
+            follow_workshop(self)  # 先跟上工坊的更新(新轴、改过的定位)再配队
             jobs = self.prepare_jobs()
             if not jobs:
                 self.log_info('没有要打的层', notify=True)
@@ -625,7 +628,8 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         tried = 0
         for page in range(LIST_MAX_PAGES):
             frame = self.next_frame()
-            for card in unknown_cards(frame, names, self.heads, element, self.card_check, self.list_layout):
+            for card in unknown_cards(frame, names, self.heads, element, self.card_check, self.list_layout,
+                                      target=target):
                 k = self.width / REF_WIDTH
                 key = (round(card.card_left / k), round(card.card_top / k / 40))
                 if page == 0 and key in protected:
