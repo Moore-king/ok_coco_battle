@@ -41,7 +41,6 @@ _HOST_FALLBACK_ALLOWED = frozenset({
     'Labels',
     'scene',
     'scene/WWScene',
-    'task/WWOneTimeTask',
     'task/task_icons',
 })
 _LOCAL_ROOTS = (_MIRROR, _LOCAL)

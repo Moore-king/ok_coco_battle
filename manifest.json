@@ -26,6 +26,10 @@
     [
       "coco_src.recorder.AxisRecorder",
       "AxisRecorderTask"
+    ],
+    [
+      "coco_src.combat.FKeyStart",
+      "FStartCombatTask"
     ]
   ],
   "custom_tabs": [

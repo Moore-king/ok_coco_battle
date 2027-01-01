@@ -2,6 +2,16 @@
 
 ## 3.0.7（2027-01-01，同步上游 coco-ww v4.0.18 自动矩阵「算力支援」/定位/实拍卡面认人 + 刷4C 对齐宿主：头像图鉴 + 云游戏重启 + 名字学习过滤）
 
+- **rev4（2027-01-02，待审核同号重建）——补剩余两项运行期功能（上游原版遗漏）：镜像 `task/WWOneTimeTask.py` + 注册 `FStartCombatTask` 兼容壳**：
+  - 新增镜像 `src_mirror/src/task/WWOneTimeTask.py`：上游新版深塔/矩阵/海墟开跑 `game_to_front` 把鸣潮切前台（已在最前不动；Windows 不让切日志提示
+    「点一下游戏窗口」；刷 4C 不切）；GB 适配：鼠标复位卡按类名找宿主注册的 `MouseResetTask`（镜像无 `task/MouseResetTask.py`，且不能按 coco_src 同名类匹配），
+    找不到跳过。`coco_src/__init__.py` 白名单移除 `task/WWOneTimeTask`、`tools/sync_upstream.py` `NOT_MIRRORED` 去掉该项 →
+    预检 **上游 198 / 镜像 145：clean 108、adapted 23、已知不镜像 67**、upstream-new 0、mirror-only 0。此前任务类写了 `game_to_front=True` 但宿主旧版基类不读，切前台静默失效。
+  - `manifest.json` 注册 `["coco_src.combat.FKeyStart", "FStartCombatTask"]`（上游 `config.py` trigger_tasks 同款、`visible=False` 不上任务页）：
+    旧队伍/工坊代码按类名找它读 `enabled`/`f_start_delay`/`grace_limit`（转自「自动战斗」卡片设置）；此前没注册 → 读不到退化成默认（开、0 秒）。
+  - 新测 `tests/test_upstream_followups.py` 10 项（镜像文件替代宿主兜底、鼠标复位按类名、切前台成功/已在前台/超时提示、刷 4C 不切、深塔矩阵海墟 `game_to_front=True`、
+    manifest 注册、兼容壳转发设置、构造后 visible=False）→ 插件 11 模块 **184 项**；插件文件 171 → **172**（内置副本同步）。
+  - 维护者 2027-01-02 确认：抽卡记录不合并；日志导出不合并（OKWW-GB 日志页/连接弹窗已有「导出日志」，`logs/` 整个目录打包、插件日志同写其中）。
 - **rev3（2027-01-02，待审核同号重建）——继续按上游 v4.0.18 EndgameTab 逐项对齐（细心复查补漏）**：
   - 深塔/海墟读怪缓存接进「自动打本」页配队选项：`_tower_effects`（`load_effects`）、`_wastes_cache` 四元组（`load_gold/load_resist/load_features/load_monsters`），
     `_plan_options` 传 `tower_effects`/`wastes_features`/`wastes_monsters`；位置列悬停带该层怪/干扰摘要，问题行带橙色感叹号 `issue_icon`（`initStyleOption` 图标放字后）。

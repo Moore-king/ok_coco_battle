@@ -32,7 +32,7 @@ MIRROR = ROOT / 'src_mirror' / 'src'
 # 两边都不在集合里的新增/独有文件才报为 upstream-new / mirror-only 要人确认。
 NOT_MIRRORED = {
     'Labels.py', '__init__.py', 'desktop_shortcut.py', 'game_launcher.py', 'log_export.py',
-    'task/MouseResetTask.py', 'task/WWOneTimeTask.py', 'task/process_feature.py', 'task/task_icons.py',
+    'task/MouseResetTask.py', 'task/process_feature.py', 'task/task_icons.py',
     'scene/WWScene.py',
     'gui/CharacterCodeTab.py', 'gui/DashboardTab.py', 'gui/EndgameTab.py', 'gui/HomeTab.py', 'gui/LogExport.py',
     # 2026-12-27 上游 v4.0.11 新增「其他 → 抽卡记录」功能（gacha/ 5 文件 + gui 4 个页签/面板）；插件无上游 OtherTab，页签自带
