@@ -200,5 +200,51 @@ class UpstreamV418UITest(unittest.TestCase):
         self.assertTrue(dialog.validate())
 
 
+    def test_endgame_alignment_with_upstream(self):
+        EG = self.EG
+        page = self._matrix_page()
+        # 深塔每层怪/干扰、海墟特性/放大镜怪都接进本页配队选项（以前只传了金色信物和抗性）
+        opts = page._plan_options()
+        for field_name in ("tower_effects", "wastes_features", "wastes_monsters"):
+            self.assertTrue(hasattr(opts, field_name), field_name)
+        self.assertEqual(opts.matrix_aids, page.options.get("matrix_aids") or {})
+        self.assertEqual(len(page._wastes_cache()), 4)
+        self.assertEqual(page._tower_effects(), {})
+        # 配队表按内容定高、表内不另出竖向滚动条（整页一起滚）
+        self.assertEqual(page.plan_table.verticalScrollBarPolicy(), EG.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        header = page.plan_table.horizontalHeader().sizeHint().height() + 2 * page.plan_table.frameWidth()
+        rows_h = sum(page.plan_table.rowHeight(r) for r in range(page.plan_table.rowCount()))
+        self.assertGreaterEqual(page.plan_table.height(), header + rows_h)
+        # 「用哪份轴」格子右边小字用 axis_tag（类别/要下载/共几份）
+        first_pick = next(r for r in page.plan.rows if isinstance(r, EG.TeamPick))
+        row = page.plan.rows.index(first_pick)
+        axis_combo = page.plan_table.cellWidget(row, EG.AXIS_COLUMN)
+        self.assertTrue(hasattr(axis_combo, "tag"))
+        self.assertEqual(axis_combo.tag(),
+                         EG.axis_tag(first_pick.candidate.entry,
+                                     len(page._team_axes(first_pick.candidate.entry))))
+        # 全自动分析不看手选：点了手动格子只提示、不打开面板
+        page.options["mode_options"] = EG.with_mode_style(page.options, EG.MODE_MATRIX, EG.STYLE_AUTO)
+        self.assertTrue(page._manual_blocked())
+        page.options["mode_options"] = EG.with_mode_style(page.options, EG.MODE_MATRIX, EG.STYLE_PLAN)
+        self.assertFalse(page._manual_blocked())
+        # 离开再回到这页时在后台跟上工坊索引（sync_workshop）
+        called = []
+        old_sync, old_busy, old_syncing = EG.sync_workshop, page.busy, page.syncing
+        EG.sync_workshop = lambda: called.append(1) or 0
+        try:
+            page.busy, page.syncing = False, False
+            page._sync_workshop()
+            import time
+            for _ in range(50):
+                self.app.processEvents()
+                if called:
+                    break
+                time.sleep(0.01)
+        finally:
+            EG.sync_workshop, page.busy, page.syncing = old_sync, old_busy, old_syncing
+        self.assertEqual(called, [1])
+
+
 if __name__ == "__main__":
     unittest.main()
