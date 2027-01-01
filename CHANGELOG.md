@@ -2,6 +2,8 @@
 
 ## 3.0.7（2027-01-01，同步上游 coco-ww v4.0.18 自动矩阵「算力支援」/定位/实拍卡面认人 + 刷4C 对齐宿主：头像图鉴 + 云游戏重启 + 名字学习过滤）
 
+> **发布状态**：维护者 **2027-01-02 审核通过**；rev1–rev4 汇总为 **3.0.7** 包发布（GitHub Release v3.0.7，172 文件）；随 OKWW-GB v4.0.5.00 源码内置（该宿主版本按攒版政策尚未发 Release）。
+
 - **rev4（2027-01-02，待审核同号重建）——补剩余两项运行期功能（上游原版遗漏）：镜像 `task/WWOneTimeTask.py` + 注册 `FStartCombatTask` 兼容壳**：
   - 新增镜像 `src_mirror/src/task/WWOneTimeTask.py`：上游新版深塔/矩阵/海墟开跑 `game_to_front` 把鸣潮切前台（已在最前不动；Windows 不让切日志提示
     「点一下游戏窗口」；刷 4C 不切）；GB 适配：鼠标复位卡按类名找宿主注册的 `MouseResetTask`（镜像无 `task/MouseResetTask.py`，且不能按 coco_src 同名类匹配），
