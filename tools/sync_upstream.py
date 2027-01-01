@@ -52,7 +52,8 @@ NOT_MIRRORED = {
     'mapoverlay/trust.py', 'mapoverlay/watermark.py', 'mapoverlay/whichmap.py', 'mapoverlay/window.py',
     'mapoverlay/worker.py', 'mapoverlay/workshop.py', 'mapoverlay/world.py',
     # 2027-01-01 上游 v4.0.16~v4.0.18 新增矩阵「算力支援」：gui/MatrixAidDialog.py（选献祭三人对话框）与
-    # gui/TableRowDrag.py（配队表整行拖动）是上游 GUI 页签/对话框用的，本插件页签自带 GUI、不镜像。
+    # gui/TableRowDrag.py（配队表整行拖动）不直接镜像（要改 coco_src 命名空间并接插件页签的头像/布局），
+    # 适配版在插件自有 coco_src/MatrixAidDialog.py 与 coco_src/TableRowDrag.py（2027-01-02 起）。
     'gui/MatrixAidDialog.py', 'gui/TableRowDrag.py',
 }
 
