@@ -18,19 +18,6 @@ class CharPerformTimeout(Exception):
     pass
 
 
-class PreciseWaitPaused(BaseException):
-    """精确等待时发现暂停了 (点了暂停、游戏窗口最小化、前台模式下游戏不在前台), 或者这次上场中途暂停过。
-
-    抛出前已经松开了战斗任务记着的按键。BaseChar.perform 接住, 等到解除暂停再返回: 框架重新判战斗、
-    重新调 perform, 宏从头跑, 不接着暂停前的半截按 (停了一阵, 游戏里的状态早变了)。
-
-    继承 BaseException 而不是 Exception: 队伍代码里到处是 ``except Exception`` 兜底 (读屏失败之类),
-    包住了等待就会把它吞掉, 宏接着往下跑, 后面每次等待又马上抛, 等于一下不等地连按。
-    asyncio.CancelledError 当年也是为这个从 Exception 挪到 BaseException 的。
-    """
-    pass
-
-
 def precise_wait_blocked(executor):
     """框架的 sleep 这时会原地等: 暂停了, 或者发不了键 (前台模式下游戏不在前台)。调试模式不管暂停, 和框架一样。"""
     if getattr(executor, 'debug_mode', False):
@@ -100,6 +87,14 @@ class BaseChar:
     PERFORM_HARD_TIMEOUT = 30.0
     # click_liberation 连按多久大招图标还亮着就放弃
     LIBERATION_CLICK_TIME_OUT = 5.0
+    LIBERATION_DARK_TIME = 0.5  # 补按大招时图标灭了这么久就算了
+    LIBERATION_RETRY_TIME = 1.5  # 补按大招最多这么久
+    LIBERATION_LIGHT_UP_TIME = 2.2  # 在场下攒满能量的大招, 切上来这么久以内图标可能还在播闪光(实测 1~2 秒才变白)
+    SKILL_BAR_LAG = 0.3  # 刚切上来这么久以内, 技能栏可能还是上一个人的
+    ECHO_LOCK_TIME = 2.8  # 变身类声骸放完, 这么久以内图标是灭的、按 R 也没用
+    HUD_HIDDEN_TIME_OUT = 2.5  # 开大前队伍头像被演出挡住, 最多等它回来这么久
+    BREAK_FREEZE = 1.5  # 处决的时停
+    TOP_UP_JUDGE = 1.2  # 补协奏补了这么久, 看补不补得满
     NATIVE_SKILL_TIME_OUT = 3.0
 
     def __init__(self, task, index, char_name=None, confidence=1, ring_index=-1, char_type=CharType.MAIN_DPS,
@@ -141,6 +136,8 @@ class BaseChar:
         self.set_char_type(char_type)
         self.set_buff_time(buff_time)
         self.last_buff_time = -1
+        self.kit_used = {}  # 内置冷却上次触发的时间, 见 mark_inner
+        self.kit_held_for = None  # 哪次上场已经多打过一会儿(kit_switch.hold)
         self.logger = Logger.get_logger(self.name)
         self.check_f_on_switch = not self.is_healer
         self.cycle_start_time = 0.0
@@ -243,6 +240,10 @@ class BaseChar:
         """
         return False
 
+    def cannot_lock_on(self):
+        """现在这个状态锁不了怪(莉莉在睡)。没在战斗里时看到血条就直接开打, 不等锁上。"""
+        return False
+
     def use_tool_box(self):
         """如果角色装备了探索工具箱, 则使用它。"""
         if self.has_tool_box:
@@ -280,10 +281,6 @@ class BaseChar:
         watched = self.native_perform()
         if watched:
             self.task.perform_watch = (self, self.last_perform, self.perform_hard_timeout())
-        # 精确等待靠它知道有人接 PreciseWaitPaused, 以及这次上场中途暂停过没有。记在 task 上:
-        # 持宏的角色(心)在别人(莉莉)上场时替他跑宏, 精确等待是持宏角色调的
-        previous_perform = getattr(self.task, 'precise_perform', None)
-        self.task.precise_perform = (self, getattr(getattr(self.task, 'executor', None), 'pause_start', None))
         try:
             self.do_perform()
         except CharPerformTimeout as e:
@@ -292,17 +289,11 @@ class BaseChar:
             self.release_inputs()
             self.on_perform_timeout()
             self.switch_next_char()
-        except PreciseWaitPaused as e:
-            self.logger.info(f'{self} perform stopped by pause: {e}')
-            self.release_inputs()
-            # 暂停期间停在这里 (中途停任务也从这里抛出去); 能截图了再返回, 框架重新判战斗、重新调 perform
-            self.task.executor.next_frame()
         except BaseException:
             # 脱战/停任务/死亡: 别把蓄力中的左键、长按的 E 留在按下状态
             self.release_inputs()
             raise
         finally:
-            self.task.precise_perform = previous_perform
             watch = getattr(self.task, 'perform_watch', None)
             if watch and watch[0] is self:
                 self.task.perform_watch = None
@@ -393,15 +384,12 @@ class BaseChar:
     def release_inputs(self, wait_pause=True):
         """松开战斗任务自己按住的键/鼠标, 防止超时/异常后角色一直蓄力或一直往前跑。
 
-        wait_pause=False: 暂停中也马上松 (默认走框架的松键函数, 暂停时要等解除暂停才发出去)。
+        wait_pause=False: 暂停中也马上松。程序自己不用, 工坊里有的队伍代码被打断时会这么调, 别删。
         """
         task = self.task
         try:
             if hasattr(task, 'release_held_inputs'):
-                if wait_pause:
-                    task.release_held_inputs()
-                else:
-                    task.release_held_inputs(wait_pause=False)
+                task.release_held_inputs(wait_pause=wait_pause)
             else:
                 task.mouse_up()
         except Exception as e:
@@ -559,35 +547,39 @@ class BaseChar:
         框架的 sleep 每 0.4 秒插一次战斗判定 (BaseCombatTask.sleep_check)。目标没锁住时它会原地点中键找怪,
         一般卡 3 秒, 看得到血条时最长 30 秒, 宏的节奏就全乱了。这里不走框架的 sleep, 每 PRECISE_WAIT_SLICE 秒查一次:
         - 停止 (关任务/取消): 和框架一样马上抛 TaskDisabledException
-        - 暂停, 或这次上场中途暂停过: 松开按住的键, 抛 PreciseWaitPaused 结束这段宏, BaseChar.perform 接住。
-          不在 perform 里调 (没人接) 就不管暂停, 和原来各队的 macro_wait 一样
+        - 暂停 (点了暂停、游戏窗口最小化、前台模式下游戏不在前台): 松开按住的键原地等; 恢复以后把键按回去,
+          从断开的地方接着等剩下的时间, 宏不从头来
         """
         executor = self.task.executor
         deadline = time.perf_counter() + max(0.0, sec)
         while True:
-            if executor.exit_event.is_set():
-                raise FinishedException()
-            executor.check_enabled(check_pause=False)
-            self._stop_precise_wait_if_paused(executor)
+            self._check_precise_wait_stopped(executor)
+            if precise_wait_blocked(executor):
+                deadline += self._wait_out_pause(executor)
+                continue
             left = deadline - time.perf_counter()
             if left <= 0:
                 return
             time.sleep(min(PRECISE_WAIT_SLICE, left))
 
-    def _stop_precise_wait_if_paused(self, executor):
-        performing = getattr(self.task, 'precise_perform', None)
-        if performing is None:
-            return
-        if precise_wait_blocked(executor):
-            reason = 'paused'
-        elif getattr(executor, 'pause_start', None) != performing[1]:
-            # 暂停那会儿宏正卡在某次按键里 (框架的按键函数发键前会等暂停), 解除后不能接着半截按
-            reason = 'paused during this perform'
-        else:
-            return
+    @staticmethod
+    def _check_precise_wait_stopped(executor):
+        if executor.exit_event.is_set():
+            raise FinishedException()
+        executor.check_enabled(check_pause=False)
+
+    def _wait_out_pause(self, executor):
+        """松开按住的键, 等到解除暂停, 再按回去。返回停了多久。"""
+        start = time.perf_counter()
         # 框架的 send_key_up 发键前也会等暂停, 走它的话要等到解除暂停才松开; 这里直接发
-        self.release_inputs(wait_pause=False)
-        raise PreciseWaitPaused(f'{reason}, inputs released, the macro starts over')
+        held = self.task.release_held_inputs(wait_pause=False)
+        while precise_wait_blocked(executor):
+            time.sleep(PRECISE_WAIT_SLICE)
+            self._check_precise_wait_stopped(executor)
+        seconds = time.perf_counter() - start
+        self.task.resume_held_inputs(held, seconds)
+        self.logger.info(f'{self} paused for {seconds:.1f}s, going on from where it stopped')
+        return seconds
 
     def alert_skill_failed(self):
         # 读屏失灵时每次上场都会走到这, 弹窗限流
@@ -747,6 +739,43 @@ class BaseChar:
         """更新共鸣解放的最后使用时间。"""
         self.last_liberation = time.time()
 
+    # ---------------- 按机制切人(src/task/kit_switch.py)问角色的几件事 ----------------
+    answers_unison = False  # 队友带着同奏切给他, 能不能响应
+
+    def mark_inner(self, name):
+        """记下屏幕上没有倒计时的内置冷却(src/char/kits.py 里的名字)是什么时候触发的。"""
+        self.kit_used[name] = time.time()
+
+    def has_unison(self):
+        """身上有没有同奏(有的话切人就是变奏, 不用协奏满)。"""
+        return False
+
+    def kit_ready_in(self):
+        """还要多久才能把他叫上来(秒)。"""
+        return 0.0
+
+    def can_top_up(self):
+        """离场前还能不能多打几下普攻。"""
+        return True
+
+    def top_up(self, seconds, until_con_full=True):
+        """离场前多补几下普攻, 协奏满了就停。要补协奏的, 打了 TOP_UP_JUDGE 秒看涨得太慢(怪飞走了普攻打空、
+        或者本来就涨得慢)、剩下的时间补不满, 也马上走。"""
+        start = time.time()
+        first = None
+
+        def stop():
+            nonlocal first
+            con = self.get_current_con()
+            if con == 1:
+                return True
+            if con > 0:  # 环被特效挡住读 0
+                first = con if first is None else first
+                spent = time.time() - start
+                return spent > self.TOP_UP_JUDGE and (con - first) / spent * (seconds - spent) < 1 - con
+            return False
+        return self.attack_while(seconds, stop=stop if until_con_full else None)
+
     def record_echo_use(self):
         """更新声骸技能的最后使用时间。"""
         self.last_echo = time.time()
@@ -826,7 +855,7 @@ class BaseChar:
         self._resonance_available = False
 
     def click_liberation(self, con_less_than=-1, send_click=False, wait_if_cd_ready=0.1,
-                         animation_min_duration=0, click_f=True):
+                         animation_min_duration=0, click_f=True, animation_key=None):
         """尝试点击并释放共鸣解放。
 
         Args:
@@ -835,6 +864,7 @@ class BaseChar:
             wait_if_cd_ready (float, optional): 如果技能冷却即将完成, 等待多少秒。默认为 0。
             animation_min_duration (float, optional): 动画的最短持续时间。默认为 0。
             click_f (bool, optional): 进入动画且达到最短动画时长后，是否每 0.1 秒发送 F。默认为 True。
+            animation_key (str, optional): 动画里要玩家按的键(釉瑚选古物), 每 0.1 秒发一次。默认为 None (不发)。
 
         Returns:
             bool: 如果成功释放则返回 True。
@@ -845,9 +875,14 @@ class BaseChar:
             if self.get_current_con() > con_less_than:
                 return False
         self.logger.debug(f'click_liberation start')
+        if not self.task.in_liberation and not self.native_hud_ready():
+            return False
         start = time.time()
         last_click = 0
         clicked = False
+        if not self.task.in_liberation and self.cast_while_lighting_up(send_click):
+            self.task.in_liberation = clicked = True
+            self.logger.info(f'liberation casted while lighting up, {self.field_time():.1f}s on field')
         if not self.task.in_liberation:
             while self.liberation_available():  # clicked and still in team wait for animation
                 self.logger.debug(f'click_liberation liberation_available click')
@@ -872,6 +907,9 @@ class BaseChar:
                                         post_action=self.click_with_interval if send_click else None):
                     self.task.in_liberation = True
                     self.logger.debug(f'not in_team successfully casted liberation')
+                elif self.retry_liberation(send_click):
+                    self.task.in_liberation = True
+                    self.logger.info(f'liberation casted on retry after {time.time() - start:.1f}s')
                 else:
                     self.task.in_liberation = False
                     self.logger.error(f'clicked liberation but no effect')
@@ -887,6 +925,7 @@ class BaseChar:
                     return False
         start = time.time()
         last_f_click = 0
+        last_animation_key = 0
         while not self.task.in_team()[0]:
             self.task.in_liberation = True
             if not clicked:
@@ -898,6 +937,9 @@ class BaseChar:
                     and now - last_f_click >= 0.1):
                 self.task.send_key('f')
                 last_f_click = now
+            if animation_key and now - last_animation_key >= 0.1:
+                self.task.send_key(animation_key)
+                last_animation_key = now
             if now - start > 7:
                 self.task.in_liberation = False
                 self.task.raise_not_in_combat('too long a liberation, the boss was killed by the liberation')
@@ -911,6 +953,86 @@ class BaseChar:
         if clicked:
             self.logger.info(f'click_liberation end {duration}')
         return clicked
+
+    def native_hud_ready(self):
+        """队伍头像被演出挡住时先等它回来: 这时亮光会被当成大招图标, 按 R 没用, 头像还藏着又会被当成放出来了。"""
+        if not self.native_perform() or self.task.in_team()[0]:
+            return True
+        self.logger.info('click_liberation waits for the team HUD')
+        return bool(self.task.wait_until(lambda: self.task.in_team()[0], time_out=self.HUD_HIDDEN_TIME_OUT))
+
+    def liberation_charged(self):
+        """大招图标外面那一圈能量满了没有。圈从顶上逆时针长, 差一口的缺口总在顶上偏右, 那几度要全亮; 冷却中也可能是满的。"""
+        box = self.task.get_box_by_name('box_liberation')
+        frame = self.task.frame
+        if frame is None:
+            return False
+        angles = np.deg2rad(np.arange(-90, 270, 2))
+        radius = np.linspace(0.61, 0.77, 7)[:, None] * box.height
+        x = (box.x + box.width * 0.46 + radius * np.cos(angles)).round().astype(int)
+        y = (box.y + box.height * 0.51 + radius * np.sin(angles)).round().astype(int)
+        color = frame[y.clip(0, frame.shape[0] - 1), x.clip(0, frame.shape[1] - 1), :3].astype(int)
+        vivid = color.max(2) - color.min(2)
+        color = color[vivid.argmax(0), np.arange(len(angles))]  # 每个角度取最艳的那一点
+        filled = np.median(color[135:175], axis=0)  # 左上那段最先长出来, 拿它当圈的颜色; 地面也可能很艳, 光看艳不艳会认错
+        same = (vivid.max(0) > 40) & (abs(color - filled).max(1) < 80)
+        return bool(filled.max() > 150 and same[:7].all() and same.mean() > 0.93)
+
+    def cast_while_lighting_up(self, send_click=False):
+        """能量在场下攒满的大招, 切上来头 1~2 秒图标还在播闪光、没变白, 只看一眼会以为没好, 整次上场都不放
+        (2027-01-01 实机: 守岸人一局漏了 4 次、安可 6 局漏了 6 次)。能量圈满又没在冷却就边等边按 R。
+
+        自定义轴不掺和。按出来了(队伍 HUD 藏了)返回 True; 图标变白了、没满、在冷却都返回 False, 走原来的流程。
+        """
+        if not self.native_perform():
+            return False
+        charged = -1
+        recent = time.time() - self.last_liberation < 15  # 刚放过的不用等技能栏换过来
+        while self.field_time() < self.LIBERATION_LIGHT_UP_TIME and not self.liberation_available():
+            now = time.time()
+            if not self.task.in_team()[0]:
+                return charged > 0
+            settled = recent or self.field_time() > self.SKILL_BAR_LAG
+            if settled and self.has_cd('liberation'):
+                return False
+            if self.liberation_charged():
+                charged = now
+            elif settled and now - charged > 0.3:  # 特效挡一下不算
+                return False
+            if send_click:
+                self.click(interval=0.1)
+            self.send_liberation_key(interval=0.1)
+            self.task.next_frame()
+        return False
+
+    def retry_liberation(self, send_click=False):
+        """图标亮着按了 R 却没放出来: 多半是刚切上来、或者声骸动作里按的, 那一下被吞了。图标还亮就接着按。
+
+        2027-01-01 实机 8 局 17 次「没反应」, 没有一次是图标认错: 大招都是好的, 按一下就放弃, 整次上场都没放。
+        自定义轴自己管重按, 不掺和。放出来了(队伍 HUD 藏了)返回 True。
+        光看见冷却不算: 大招本来就在冷却、图标被闪光晃亮一下, 也会走到这里(实机 117 次里 8 次)。还没补按就看见冷却的
+        是晃亮的(放出来的话 HUD 早藏了, 进来之前已经等过 0.4 秒), 马上放弃; 补按之后才有冷却的, 等 HUD 藏。
+        """
+        if not self.native_perform():
+            return False
+        start = last_lit = time.time()
+        pressed = False
+        while (now := time.time()) - start < self.LIBERATION_RETRY_TIME or now - self.last_echo < self.ECHO_LOCK_TIME:
+            if not self.task.in_team()[0]:
+                return True
+            if self.has_cd('liberation'):
+                fresh = pressed and self.task.get_cd('liberation') > 10  # 刚放的都是十几秒往上, 剩几秒的是老冷却
+                return fresh and bool(self.task.wait_until(lambda: not self.task.in_team()[0], time_out=0.5))
+            if self.liberation_available():
+                last_lit = now
+                pressed = True
+                self.send_liberation_key(interval=0.1)
+            elif now - last_lit > self.LIBERATION_DARK_TIME and now - self.last_echo > self.ECHO_LOCK_TIME:
+                return False
+            if send_click:
+                self.click(interval=0.1)
+            self.task.next_frame()
+        return False
 
     def on_combat_end(self, chars):
         """当战斗结束时, 角色可能需要执行的特定清理逻辑。
@@ -1273,7 +1395,12 @@ class BaseChar:
             self.task.send_key('f', after_sleep=0.05)
         if check_f_on_switch and not self.check_f_on_switch:
             return False
-        return self.task.f_break()
+        start = time.time()
+        broke = self.task.f_break()
+        if broke and self.native_perform():
+            # 处决时全场停住(计时器、增益都不走), 按下去 0.3 秒后开始, 停 1.45~1.51 秒(2027-01-01 实机 3 次)
+            self.add_freeze_duration(start, self.BREAK_FREEZE, 0)
+        return broke
 
 
 forte_white_color = {  # 用于检测共鸣回路UI元素可用状态的白色颜色范围。

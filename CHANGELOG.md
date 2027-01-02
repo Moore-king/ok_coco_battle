@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 3.0.8（2027-01-02，同步上游 coco-ww v4.0.19「小更新」；待审核）
+
+> **发布状态**：待维护者审核（未打 tag / 未发 Release）；随 OKWW-GB 下一版整包内置（上一发布 v3.0.7）。
+- **同步上游 coco-ww v4.0.19（v4.0.18 → v4.0.19：上游 23 改 + 2 新增，镜像 20 改 + 2 新增；三方合并 3 个冲突文件）**：
+  - 新增 `char/kits.py`（角色机制表）与 `task/kit_switch.py`（按机制选下一个上场的人：心锁莉队 / 奥古斯塔-尤诺-守岸人队）；内置角色调整：凌阳、灯灯、炽霞、秧秧打法重写，丹瑾 / 卡卡罗 / 锁瞑 / 釉瑚 / 莉莉 / 安娜调整（含新特征 `youhu_no_antique` / `lily_heavy_tale`）；大招好了不再漏放（`click_liberation` 补按/闪光期抢放/HUD 等）；`BaseChar` 切人演出与精准等待暂停语义、`BaseCombatTask` 暂停时间扣除 / 输入钩子 / 内置切人接入、`AutoCombatTask.check_key_interval` 每键独立间隔（DogeOne PR）、`MatrixTask` 点卡/前往失败自动补点、`BaseWWTask` 书列表半截按钮再翻一屏、`recorder` 暂停恢复马上接着记、`endgame/axis_catalog.py` 定位 `farm4c`、`gui/CharacterCodeTab.py` 工坊筛选/显示用 `code_scenes`（同步进工坊插件）。
+  - **GB 适配（旧宿主 ok-script 3.0.40 / 宿主 v4.0.7 没有上游自带新 ok 的暂停与输入钩子）**：
+    1. `BaseCombatTask`：补回 `before_input` 调用（`click` / `send_key` / `send_key_down` / `mouse_down`，记按住键/鼠标）；`send_key` 走 `check_key_interval`（默认回落 `check_interval`，`AutoCombatTask` 重写后每键各算各的间隔）；`catch_up_pause` 在宿主无 `executor.paused_seconds` 时用 `executor.pause_start` 变化补算暂停时长（`resume_held_inputs` 同步标记），对比上游新框架的暂停恢复语义不变。
+    2. 新特征模板 `lily_heavy_tale_3840x2160_2821_1882.png` / `youhu_no_antique_3840x2160_2811_1878.png` 放插件 `assets/templates/`，`Lily.py` / `Youhu.py` 用 `_plugin_ns()` 前缀（`ok_coco_battle/lily_heavy_tale`、`ok_coco_battle/youhu_no_antique`，同 Anna 做法；宿主 `src/Labels.py` 无这两个名字）。
+    3. **「按 F 开始战斗」剧情副本误触修复（GB 适配，`coco_src/combat_tasks.py`）**：上游只按 `in_realm()` 判副本，剧情副本（如夜之城剧情秘境）里按 F 推进对话会被当成开战；桥接层 `AutoCombatTask.should_start_combat_by_key` 先检测对话/剧情界面（宿主模板 `btn_dialog_close` / `btn_auto_play_dialog` / `btn_dialog_eye`，阈值 0.75），检测到就作废这次 F 并返回 False，不再触发自动战斗；不改上游默认值。
+- **测试**：新增 `tests/test_upstream_v4_0_19.py` 16 项（新模块/模板命名空间/TeamDetails farm4c+code_scenes/axis_catalog/book_row_cut/char_cannot_lock_on/F 对话防护/每键间隔/send_key/按住输入/暂停回退）；`tests/test_upstream_v4_0_19_pause.py` 5 项（改编上游 `test_auto_combat_pause.py`，在宿主 TaskExecutor 无 `paused_seconds` 下验证暂停恢复：按键/换帧/框架等待/宏等待、按住输入松开按回、长时间暂停不算超时、每键间隔）；插件 **13 模块 205 项**全过。
+- 预检：上游 200 / 镜像 147 = clean 108 / adapted 25 / 已知不镜像 67 / upstream-new 0 / mirror-only 0。
+- 插件文件 172 → **176**（+2 镜像 +2 模板）；manifest 版本 3.0.7 → **3.0.8**。
+
 ## 3.0.7（2027-01-01，同步上游 coco-ww v4.0.18 自动矩阵「算力支援」/定位/实拍卡面认人 + 刷4C 对齐宿主：头像图鉴 + 云游戏重启 + 名字学习过滤）
 
 > **发布状态**：维护者 **2027-01-02 审核通过**；rev1–rev4 汇总为 **3.0.7** 包发布（GitHub Release v3.0.7，172 文件）；随 OKWW-GB v4.0.5.00 源码内置（该宿主版本按攒版政策尚未发 Release）。

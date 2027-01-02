@@ -372,7 +372,7 @@ class CombatCheck(BaseWWTask):
             in_combat = has_target or ((self.config.get('Auto Target') or not isinstance(self,
                                                                                          AutoCombatTask)) and self.check_health_bar())
             if in_combat:
-                if not has_target and not self.target_enemy(wait=True):
+                if not has_target and not self.char_cannot_lock_on() and not self.target_enemy(wait=True):
                     if not self.target_enemy_error_notified:
                         self.target_enemy_error_notified = True
                         self.log_error(self.tr('Target enemy failed, please disable Nvidia/AMD Filter or Sharpening!'),
@@ -382,6 +382,10 @@ class CombatCheck(BaseWWTask):
                 self.log_info(self.tr('enter combat {has_lavitator}').format(has_lavitator=self.has_lavitator))
                 self._in_combat = chars_loaded or self.load_chars()
                 return self._in_combat
+
+    def char_cannot_lock_on(self):
+        """场上的人这会儿锁不了怪(莉莉在睡), 再按中键也没用。三个人都问: 刚切上来那一下, 程序记的还是上一个人。"""
+        return any(char is not None and char.cannot_lock_on() for char in getattr(self, 'chars', None) or ())
 
     def in_combat(self, target=False):
         self.in_sleep_check = True
@@ -532,6 +536,8 @@ class CombatCheck(BaseWWTask):
                 start = time.time()
                 health_lost_start = None
                 while time.time() - start < timeout:
+                    if self.char_cannot_lock_on():
+                        return True
                     self.middle_click()
                     # 按完先等 HUD(0.8s 内一直在读), 别 0.2s 一下就再按 —— 那是在开/关来回切
                     if self.wait_target_visible():

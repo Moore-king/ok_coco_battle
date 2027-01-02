@@ -9,6 +9,8 @@ import numpy as np
 from ok import Logger, Config
 from ok import color_range_to_bound
 from ok import safe_get
+from ok.core.events import communicate
+from ok.feature.Box import Box
 from src import text_white_color
 from coco_src.char import BaseChar
 from coco_src.char.BaseChar import SwitchPriority, dot_color, CharPerformTimeout  # noqa
@@ -21,7 +23,8 @@ from coco_src.char.CharFactory import (
     get_char_by_pos,
 )
 from coco_src.combat.CombatCheck import CombatCheck, MACRO_IDLE_HUD_GONE_LIMIT
-from coco_src.task import con_ring
+from coco_src.combat.MacroKit import send_input_left
+from coco_src.task import con_ring, kit_switch
 from coco_src.task.BaseWWTask import isolate_white_text_to_black, binarize_for_matching
 from coco_src.task.con_ring import con_colors, con_hud_visible  # noqa: con_colors 老队伍代码从这里 import
 
@@ -36,6 +39,7 @@ FIRST_LOCK_TIME_OUT = 1.0
 # 自动打本, 宏跑着的时候: 这么久没见到队伍 HUD 了, 按键前看一眼是不是已经出结算页; 最快隔 FIGHT_OVER_INTERVAL 看一次(秒)
 HUD_GONE_LOOK = 2.0
 FIGHT_OVER_INTERVAL = 1.0
+CUTSCENE_INTRO_TIME_OUT = 8  # 守岸人变奏进场的演出约 4.8 秒, 平时切人等 5 秒(野外 3 秒)不够
 
 
 class NotInCombatException(Exception):
@@ -98,6 +102,9 @@ class BaseCombatTask(CombatCheck):
             "4": 0,
             "5": 0,
         })
+
+    _paused_seen = 0.0  # 已经扣过的暂停时间 (executor.paused_seconds)
+    _gb_pause_start = None  # OKWW-GB 兼容旧宿主：上一次记过的 executor.pause_start（无 paused_seconds 时用）
 
     def __init__(self, *args, **kwargs):
         """初始化战斗任务。
@@ -873,7 +880,18 @@ class BaseCombatTask(CombatCheck):
                 current_char, current_char, has_intro, 'no_candidate_above_no_priority')
 
         highest_priority = max(priority for priority, _ in prioritized_candidates)
+        if highest_priority < SwitchPriority.MUST and kit_switch.enabled(self):
+            able = [char for _, char in prioritized_candidates]
+            if not has_intro:
+                able = [char for char in able if not self._target_has_switch_cd(char)] or able
+            target, reason = kit_switch.pick(self, current_char, able, has_intro)
+            if target:
+                return self._log_switch_choice(current_char, target, has_intro, reason)
         candidates = [char for priority, char in prioritized_candidates if priority == highest_priority]
+        if highest_priority < SwitchPriority.MUST and not kit_switch.enabled(self) and kit_switch.simple(self):
+            target, reason = kit_switch.pick_simple(self, current_char, candidates, has_intro)
+            if target:
+                return self._log_switch_choice(current_char, target, has_intro, reason)
 
         if has_intro:
             if highest_priority >= SwitchPriority.MUST:
@@ -972,6 +990,13 @@ class BaseCombatTask(CombatCheck):
                 current_con = current_char.get_current_con()
             if current_con == 1:
                 has_intro = True
+        if not free_intro and (seconds := kit_switch.hold(self, current_char, has_intro)) > 0:
+            logger.info(f'kit switch: {current_char} stays {seconds:.1f}s, has_intro {has_intro} con {current_con:.2f}')
+            current_char.kit_held_for = current_char.last_switch_in_time
+            current_char.top_up(seconds, until_con_full=not has_intro)
+            if not has_intro:
+                current_con = current_char.get_current_con()
+                has_intro = current_con == 1
 
         switch_to = self._choose_switch_target(current_char, has_intro, target_low_con=target_low_con)
         if not switch_to or switch_to == current_char:
@@ -985,12 +1010,34 @@ class BaseCombatTask(CombatCheck):
             f'current_con {current_con}')
         # if self.debug:
         #     self.screenshot(f'switch_next_char_{current_con}')
+        start = time.time()
+        previous_skip = self.skip_combat_check
+        try:
+            switched = self._press_until_switched(current_char, switch_to, has_intro, start, target_low_con)
+        finally:
+            # 判了脱战会清成 False(do_reset_to_false), 那就别再改回 True
+            self.skip_combat_check = previous_skip and self.skip_combat_check
+        if switched is None:
+            return
+        switch_to, has_intro = switched
+
+        if post_action:
+            logger.debug(f'post_action {post_action}')
+            post_action(switch_to, has_intro)
+        logger.info(f'switch_next_char end {(current_char.last_switch_time - start):.3f}s')
+
+    def _press_until_switched(self, current_char, switch_to, has_intro, start, target_low_con):
+        """按号码键直到队伍 HUD 换成 switch_to。协奏中途满了会重新挑人, 所以返回 (最后切到的人, 有没有变奏);
+        重新挑的时候没人可切返回 None。"""
         from coco_src.char.ShoreKeeper import ShoreKeeper
         last_click = 0
-        start = time.time()
+        previous_skip = self.skip_combat_check
         while True:
-            if not (isinstance(switch_to, ShoreKeeper) and has_intro):
-                self.check_combat()
+            # 守岸人变奏进场有约 4.8 秒演出, 队伍 HUD 和怪都看不到: 这段按键、等待都不判脱战, 切人也多等一会儿
+            # (2027-01-01 矩阵 6 局中 2 局误判, 接着打时还当场上是上一个人, 每次白丢 18 秒)
+            cutscene = isinstance(switch_to, ShoreKeeper) and has_intro
+            self.skip_combat_check = previous_skip or cutscene
+            self.check_combat()
             self.check_team_changed()
             now = time.time()
             _, current_index, _ = self.in_team()
@@ -1006,8 +1053,9 @@ class BaseCombatTask(CombatCheck):
                             f"{current_char} can't find next char to switch to after intro refresh, "
                             f"performing too fast add a normal attack")
                         current_char.continues_normal_attack(0.2)
-                        return
+                        return None
                     logger.info(f'switch_next_char refreshed target after intro became available: {switch_to}')
+                    continue  # 换了人、有了变奏: 先重新定要不要判脱战, 再按键
                 self._apply_intro_flags(current_char, switch_to, has_intro)
                 if has_intro:
                     current_char.f_break(check_f_on_switch=True)
@@ -1029,7 +1077,8 @@ class BaseCombatTask(CombatCheck):
                 #     self.screenshot(f'not in team while switching chars_{current_char}_to_{switch_to} {now - start}')
                 # Intro animations can briefly hide the whole party HUD.
                 # Wait for it to return before deciding that combat ended.
-                if now - start > self.switch_char_time_out:
+                if now - start > (max(self.switch_char_time_out, CUTSCENE_INTRO_TIME_OUT) if cutscene
+                                  else self.switch_char_time_out):
                     self.raise_not_in_combat(
                         f'switch too long failed chars_{current_char}_to_{switch_to}, {now - start}')
                 self.next_frame()
@@ -1050,13 +1099,8 @@ class BaseCombatTask(CombatCheck):
                     current_time = time.time()
                     self.add_freeze_duration(current_time, switch_to.intro_motion_freeze_duration, -100)
                     current_char.last_outro_time = current_time
-                break
+                return switch_to, has_intro
             self.next_frame()
-
-        if post_action:
-            logger.debug(f'post_action {post_action}')
-            post_action(switch_to, has_intro)
-        logger.info(f'switch_next_char end {(current_char.last_switch_time - start):.3f}s')
 
     def find_mouse_forte(self):
         return self.find_one('mouse_forte', horizontal_variance=0.025, vertical_variance=0.015, threshold=0.6,
@@ -1179,16 +1223,35 @@ class BaseCombatTask(CombatCheck):
 
     def click(self, *args, **kwargs):
         self.stop_after_fight()
+        self.before_input()  # OKWW-GB 兼容旧宿主：宿主 ok/task/task.py 不发 before_input
         return super().click(*args, **kwargs)
 
-    def send_key(self, *args, **kwargs):
+    def check_key_interval(self, key, interval):
+        """旧宿主 ok-script 的 Task.send_key 只调 check_interval；GB 兼容补上游新框架的同名钩子（每个键各算各的间隔）。"""
+        return self.check_interval(interval)
+
+    def send_key(self, key, down_time=0.02, interval=-1, after_sleep=0):
         self.stop_after_fight()
-        return super().send_key(*args, **kwargs)
+        key = self.validate_key(key)
+        if not self.check_key_interval(key, interval):
+            self.executor.reset_scene()
+            return False
+        communicate.emit_draw_box("send_key",
+                                  [Box(max(0, 0), max(0, 0), 20, 20, name="send_key_" + str(key), confidence=-1)],
+                                  "green")
+        self.executor.reset_scene()
+        self.before_input()  # OKWW-GB 兼容旧宿主
+        self.executor.interaction.send_key(key, down_time)
+        if after_sleep > 0:
+            self.sleep(after_sleep)
+        return True
 
     def sleep(self, timeout):
         if self._result_seen:
             self.stop_after_fight()  # 结算页上了, 角色代码接住脱战还在等: 不陪它等
-        return super().sleep(timeout)
+        result = super().sleep(timeout)
+        self.catch_up_pause()
+        return result
 
     def stop_after_fight(self):
         """自动打本(任务写了 fight_over): 宏按键前、等大招演完的时候(BaseChar.click_liberation)看一眼打完没有,
@@ -1228,17 +1291,85 @@ class BaseCombatTask(CombatCheck):
             held = self.__dict__['_held_inputs'] = set()
         return held
 
+    def _sendinput_holders(self):
+        """用 SendInput 按着左键的持宏角色 (MacroKit.attack_down): 不在 _held 里, 暂停时也要松。"""
+        return [char for char in self.chars or () if char is not None and getattr(char, 'si_holding', False)]
+
+    # ---- OKWW-GB 宿主兼容：宿主 ok/task/task.py 没有 before_input(hold=...) 钩子，按住键/鼠标自己记 ----
     def send_key_down(self, key, after_sleep=0):
-        self._held().add(('key', str(key).lower()))
+        key = self.validate_key(key)
+        self.before_input(hold=('key', str(key).lower()))
         return super().send_key_down(key, after_sleep=after_sleep)
+
+    def mouse_down(self, x=-1, y=-1, name=None, key="left"):
+        self.before_input(hold=('mouse', key))
+        return super().mouse_down(x, y, name=name, key=key)
+
+    def resume_held_inputs(self, held, seconds):
+        """暂停时松开的键按回去, 接着打。held: release_held_inputs 返回的; seconds: 停了多久。"""
+        interaction = self.executor.interaction
+        for kind, key in held:
+            if kind == 'sendinput':
+                # 切到别的窗口了就别用 SendInput, 会按到那个窗口上
+                if key.game_foreground() and send_input_left(False):
+                    key.si_holding = True
+                    continue
+                kind, key = 'mouse', 'left'
+            if kind == 'mouse':
+                interaction.mouse_down(key=key)
+            else:
+                interaction.send_key_down(self.validate_key(key))
+            self._held().add((kind, key))
+        self._paused_seen = getattr(self.executor, 'paused_seconds', 0.0)
+        self._gb_pause_start = getattr(self.executor, 'pause_start', None)
+        self.skip_paused_time(seconds)
+
+    def catch_up_pause(self):
+        """框架的按键、等待、换帧里原地等过暂停: 把停掉的那段扣出去。
+
+        OKWW-GB 兼容：宿主 ok-ww v4.0.7 自带的 ok-script 没有 TaskExecutor.paused_seconds
+        （coco-ww 自带的新 ok 才有）。没有这个字段时用 executor.pause_start 的变化补算：
+        每次暂停都会刷新 pause_start，恢复后第一次调用这里的时刻差就是这次停掉的时长。
+        """
+        executor = self.executor
+        total = getattr(executor, 'paused_seconds', None)
+        if total is not None:
+            if total != self._paused_seen:
+                seconds, self._paused_seen = total - self._paused_seen, total
+                self.skip_paused_time(seconds)
+            return
+        if getattr(executor, 'paused', False):
+            return
+        start = getattr(executor, 'pause_start', None)
+        if start is None:
+            return
+        if self._gb_pause_start is None:
+            self._gb_pause_start = start
+            return
+        if start != self._gb_pause_start:
+            self._gb_pause_start = start
+            self.skip_paused_time(max(0.0, time.time() - start))
+
+    def skip_paused_time(self, seconds):
+        """停掉的那段不算进「上场太久就换人」和持宏角色的「队伍头像太久没出现就放弃」, 不然停久一点,
+        一恢复就被当成打不下去了, 又从头来。技能冷却、增益照走: 暂停的是程序, 游戏没停。"""
+        if watch := self.perform_watch:
+            char, start, limit = watch
+            self.perform_watch = (char, start + seconds, limit)
+            char.last_perform += seconds
+        for char in self.chars or ():
+            if char is not None and getattr(char, 'hud_seen_at', 0) > 0:
+                char.hud_seen_at += seconds
+
+    def before_input(self, hold=None):
+        self.catch_up_pause()
+        # 真要按下去了才记: 等暂停时取消掉的那一下没按过, 记了会去松玩家自己按着的键
+        if hold is not None:
+            self._held().add(hold)
 
     def send_key_up(self, key, after_sleep=0):
         self._held().discard(('key', str(key).lower()))
         return super().send_key_up(key, after_sleep=after_sleep)
-
-    def mouse_down(self, x=-1, y=-1, name=None, key="left"):
-        self._held().add(('mouse', key))
-        return super().mouse_down(x, y, name=name, key=key)
 
     def mouse_up(self, name=None, key="left"):
         self._held().discard(('mouse', key))
@@ -1262,6 +1393,11 @@ class BaseCombatTask(CombatCheck):
                         self.executor.interaction.send_key_up(self.validate_key(key))
             except Exception as e:
                 logger.debug(f'release_held_inputs {kind} {key} failed {e}')
+        if not wait_pause:
+            for char in self._sendinput_holders():
+                send_input_left(True)
+                char.si_holding = False
+                held.append(('sendinput', char))
         if held:
             logger.info(f'released held inputs {held}')
         return held
@@ -1271,6 +1407,7 @@ class BaseCombatTask(CombatCheck):
 
         大招/变奏演出里不抛(演出本身会结束, 时停也已从计时里扣掉)。
         """
+        self.catch_up_pause()
         watch = self.perform_watch
         if not watch or self.in_liberation or not self._in_combat:
             return
@@ -1396,7 +1533,9 @@ class BaseCombatTask(CombatCheck):
         if not getattr(self, 'in_sleep_check', False):
             self.check_perform_watch()
             self.check_team_changed()
-        return super().next_frame()
+        frame = super().next_frame()
+        self.catch_up_pause()
+        return frame
 
     def check_combat(self):
         """检查当前是否处于战斗状态, 如果不是则抛出异常。"""

@@ -208,6 +208,18 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
         self.chars = [None, None, None]
         self.freeze_durations = []
 
+    def check_key_interval(self, key, interval):
+        """每个键各算各的间隔, 点鼠标另算 (来自 DogeOne 的 PR #20)。原来共用一个: 边普攻边按大招时普攻总排在前面, 大招一下都按不出去。"""
+        if interval <= 0:
+            return True
+        times = self.__dict__.setdefault('_key_times', {})
+        now = time.time()
+        key = key.lower()
+        if now - times.get(key, 0) < interval:
+            return False
+        times[key] = now
+        return True
+
     def warm_up_char_features(self):
         if self.char_features_warmed_up:
             return

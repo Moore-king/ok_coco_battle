@@ -98,6 +98,12 @@ def _load_plugin_config(task, config_name, legacy_name):
     task.config = config
 
 
+# 对话/剧情界面右上角的按钮（自动播放 / 隐藏 / 关闭）：有这些就是剧情对话，不是战斗挑战。
+# 剧情副本（如夜之城剧情秘境）在 coco 上游的 in_realm() 里同样算「副本」，按 F 推进对话会被
+# AutoCombatTask.should_start_combat_by_key 当成「按 F 开始战斗」→ 误开自动战斗（2027-01-02 反馈）。
+DIALOG_UI_LABELS = ('btn_dialog_close', 'btn_auto_play_dialog', 'btn_dialog_eye')
+
+
 class AutoCombatTask(_CocoAutoCombatTask):
     """coco 引擎自动战斗（宿主战斗提供者替换 src.task.AutoCombatTask）。"""
 
@@ -106,6 +112,29 @@ class AutoCombatTask(_CocoAutoCombatTask):
 
     def load_config(self):
         _load_plugin_config(self, self.COCO_CONFIG_NAME, self.LEGACY_CONFIG_NAME)
+
+    def is_dialogue_ui_visible(self):
+        """屏幕上是不是剧情/对话界面（看右上角的对话按钮）。"""
+        for name in DIALOG_UI_LABELS:
+            try:
+                if self.find_one(name, threshold=0.75):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def should_start_combat_by_key(self):
+        """GB 适配：剧情/对话界面里按下 F（推进对话/交互）不开战，直接作废这次按键。
+
+        上游只按 in_realm() 判断副本，剧情副本与挑战副本画面特征一样；这里在真正判 F 之前
+        先排除对话界面（按钮模板来自宿主 assets/templates，阈值 0.75 防误判）。
+        """
+        pressed = self.last_f_press()
+        if pressed > self._f_consumed and self.is_dialogue_ui_visible():
+            self._f_consumed = pressed
+            self.log_info('F 开始战斗: 对话/剧情界面, 忽略')
+            return False
+        return super().should_start_combat_by_key()
 
 
 # 刷4C 旧的「第几个」序号项：coco-ww 已改为按 Boss 名字选（on_create 里把旧序号换算成
