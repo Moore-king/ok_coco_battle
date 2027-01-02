@@ -1,8 +1,8 @@
 # CHANGELOG
 
-## 3.0.9（2027-01-03，重开 / 暂停菜单快速刹停 + 清空角色实例）
+## 3.0.9（2027-01-03，重开 / 暂停菜单快速刹停 + 清空角色实例；待审核）
 
-> **发布状态**：维护者 2027-01-03 审核通过并发布（GitHub Release `ok_coco_battle v3.0.9`，tag `v3.0.9` → `4f5b961`）；随 OKWW-GB v4.0.7.01 整包内置（上一发布 v3.0.8）。
+> **发布状态**：待维护者审核（未打 tag / 未发 Release）；随 OKWW-GB v4.0.7.01 整包内置（上一发布 v3.0.8）。
 - **新增「重开 / 暂停菜单快速刹停 + 清空角色实例」（GB 适配，`coco_src/combat_tasks.py`；不改镜像、不加设置项、不改默认值）**：
   - 背景：工坊队伍宏多为长循环；按 ESC 弹暂停菜单、或重开进入加载黑屏时，原先要等 `CombatCheck` 常规脱战判定（宏无怪 5s + 队伍 HUD 丢失 8s，或 `target_enemy` 超时 3s），期间宏继续空按、角色实例留在旧状态，下一局按 F 不一定从启动轴第 1 帧开始。
   - 后台 50ms daemon 线程（`_GbAbortWatcher`，弱引用当前 AutoCombatTask）：读物理 ESC 上升沿（脚本自己经 `send_key` / `send_key_down` / `send_key_up` 发的 ESC 用时间窗过滤；不在前台、F9 暂停时不计）；每 200ms 对 `executor._last_frame` 做 32 步长纯黑采样（`max < 12`，连续 ≥0.35s 判重开加载黑屏）。
