@@ -1,8 +1,19 @@
 # CHANGELOG
 
-## 3.0.8（2027-01-02，同步上游 coco-ww v4.0.19「小更新」；待审核）
+## 3.0.9（2027-01-03，重开 / 暂停菜单快速刹停 + 清空角色实例；待审核）
 
-> **发布状态**：待维护者审核（未打 tag / 未发 Release）；随 OKWW-GB 下一版整包内置（上一发布 v3.0.7）。
+> **发布状态**：待维护者审核（未打 tag / 未发 Release）；随 OKWW-GB v4.0.7.01 整包内置（上一发布 v3.0.8）。
+- **新增「重开 / 暂停菜单快速刹停 + 清空角色实例」（GB 适配，`coco_src/combat_tasks.py`；不改镜像、不加设置项、不改默认值）**：
+  - 背景：工坊队伍宏多为长循环；按 ESC 弹暂停菜单、或重开进入加载黑屏时，原先要等 `CombatCheck` 常规脱战判定（宏无怪 5s + 队伍 HUD 丢失 8s，或 `target_enemy` 超时 3s），期间宏继续空按、角色实例留在旧状态，下一局按 F 不一定从启动轴第 1 帧开始。
+  - 后台 50ms daemon 线程（`_GbAbortWatcher`，弱引用当前 AutoCombatTask）：读物理 ESC 上升沿（脚本自己经 `send_key` / `send_key_down` / `send_key_up` 发的 ESC 用时间窗过滤；不在前台、F9 暂停时不计）；每 200ms 对 `executor._last_frame` 做 32 步长纯黑采样（`max < 12`，连续 ≥0.35s 判重开加载黑屏）。
+  - 战斗线程快路径只在 `AutoCombatTask.sleep()` / `next_frame()` 末尾查 `_gb_abort_combat` / `_gb_esc_check_pending` 两个布尔位（无识图、无清帧缓存）；ESC 后 0.15s 核对一次 `in_team()[0]`（2s 窗口内），HUD 消失即 `reset_auto_combat`（清 `chars` / `freeze_durations` + 脱战状态）并抛 `NotInCombatException`；黑屏直接同路径收手。
+  - `run_auto_combat` 正常返回 True 后也清空 `chars` / `freeze_durations`，保证下一局按 F 重新 `load_chars` 从启动轴第 1 帧开始；`enable` / `combat_end` / `reset_auto_combat` 清标记；仅作用于 `AutoCombatTask`（打本任务自己的重开逻辑不动）。
+- **测试**：新增 `tests/test_combat_fast_abort.py` 10 项（黑帧采样、ESC 上升沿/前台/暂停/自按过滤、0.15s 等待与 in_team 判定、2s 过期、黑屏持续 0.35s、`run_auto_combat` 清实例、send_key 自按 ESC 跟踪）→ 插件 **14 模块 215 项**；宿主 E2E `e2e_isolated_host.py` 增 `fast_abort` 探针（真实 AutoCombatTask 桥接方法覆盖 + 黑帧采样 + 默认标记清零）。
+- manifest 版本 3.0.8 → **3.0.9**；插件仍 **176 文件**（仅改 `coco_src/combat_tasks.py`）。
+
+## 3.0.8（2027-01-02，同步上游 coco-ww v4.0.19「小更新」；已发布 2027-01-03 00:58）
+
+> **发布状态**：维护者 2027-01-03 00:58 审核通过并发布（GitHub Release `ok_coco_battle v3.0.8`，tag `v3.0.8` → `872ae52`）；随 OKWW-GB v4.0.7.00 整包内置（上一发布 v3.0.7）。
 - **同步上游 coco-ww v4.0.19（v4.0.18 → v4.0.19：上游 23 改 + 2 新增，镜像 20 改 + 2 新增；三方合并 3 个冲突文件）**：
   - 新增 `char/kits.py`（角色机制表）与 `task/kit_switch.py`（按机制选下一个上场的人：心锁莉队 / 奥古斯塔-尤诺-守岸人队）；内置角色调整：凌阳、灯灯、炽霞、秧秧打法重写，丹瑾 / 卡卡罗 / 锁瞑 / 釉瑚 / 莉莉 / 安娜调整（含新特征 `youhu_no_antique` / `lily_heavy_tale`）；大招好了不再漏放（`click_liberation` 补按/闪光期抢放/HUD 等）；`BaseChar` 切人演出与精准等待暂停语义、`BaseCombatTask` 暂停时间扣除 / 输入钩子 / 内置切人接入、`AutoCombatTask.check_key_interval` 每键独立间隔（DogeOne PR）、`MatrixTask` 点卡/前往失败自动补点、`BaseWWTask` 书列表半截按钮再翻一屏、`recorder` 暂停恢复马上接着记、`endgame/axis_catalog.py` 定位 `farm4c`、`gui/CharacterCodeTab.py` 工坊筛选/显示用 `code_scenes`（同步进工坊插件）。
   - **GB 适配（旧宿主 ok-script 3.0.40 / 宿主 v4.0.7 没有上游自带新 ok 的暂停与输入钩子）**：

@@ -26,10 +26,14 @@ src.task.AutoCombatTask / src.task.FarmEchoTask 用的是另一套角色实现�
    ② 按 F 后只短暂确认一次领奖弹窗（0.2s + 0.4s；原版 1s + 1.5s 轮询，声骸吸收无领奖窗必等满）；
    ③ 走路顺序保持镜像原版「先退 1 秒 → 再进 3 秒」（不覆写 walk_find_echo），方向覆盖不退化。
 """
+import ctypes
 import importlib
 import os
 import re
+import sys
+import threading
 import time
+import weakref
 
 from ok import Logger
 from ok.util.config import Config
@@ -103,6 +107,215 @@ def _load_plugin_config(task, config_name, legacy_name):
 # AutoCombatTask.should_start_combat_by_key 当成「按 F 开始战斗」→ 误开自动战斗（2027-01-02 反馈）。
 DIALOG_UI_LABELS = ('btn_dialog_close', 'btn_auto_play_dialog', 'btn_dialog_eye')
 
+# ---- 重开 / 暂停菜单快速刹停（v3.0.9，GB 适配）----
+# 工坊队伍宏多是长循环；按 ESC 弹出暂停菜单、或重开进入加载黑屏后，原先要等
+# CombatCheck 的常规脱战判定（宏无怪 5s + 队伍 HUD 丢失 8s，或 target_enemy 超时 3s），
+# 期间宏还在空按、角色实例也留在旧状态，下一局按 F 不一定从启动轴第 1 帧开始。
+# 参考 Ryshcyn/ok-team-workshop 1.1.9 FStartCompat 的思路按 GB 结构重写：
+# - 后台 50ms 线程只读物理 ESC 上升沿（脚本自己按的 ESC 记时间过滤）与
+#   executor._last_frame 的纯黑加载屏（200ms 采样、连续 >=0.35s）；
+# - 战斗线程只在 AutoCombatTask.sleep()/next_frame() 里查两个布尔位（不识别图、不清帧缓存）；
+# - 命中后 reset_auto_combat（清 chars/freeze_durations + 脱战状态）并抛 NotInCombatException；
+# - run_auto_combat 正常结束也清空 chars，下一局按 F 从启动轴第 1 帧开始；
+# - 只作用于 AutoCombatTask，不改上游镜像文件、不加设置项、不改任何默认值。
+_GB_ESC_VK = 0x1B
+_GB_ESC_POLL_INTERVAL = 0.05
+_GB_BLACK_POLL_INTERVAL = 0.20
+_GB_BLACK_STOP_SECONDS = 0.35
+_GB_BLACK_PIXEL_MAX = 12
+_GB_ESC_SETTLE_SECONDS = 0.15
+_GB_ESC_CHECK_WINDOW = 2.0
+_GB_SELF_ESC_GRACE = 0.25
+
+
+def _gb_is_black_frame(frame):
+    """纯黑加载屏快速判定：32 步长抽样取最大值（不拷贝、亚毫秒）。"""
+    if frame is None:
+        return False
+    try:
+        shape = getattr(frame, 'shape', None)
+        if not shape or len(shape) < 2 or shape[0] < 32 or shape[1] < 32:
+            return False
+        sample = frame[::32, ::32]
+        return int(sample.max()) < _GB_BLACK_PIXEL_MAX
+    except Exception:
+        return False
+
+
+def _gb_foreground(task):
+    try:
+        fn = getattr(task, 'is_game_foreground', None)
+        if callable(fn):
+            return bool(fn())
+        hwnd = getattr(task, 'hwnd', None)
+        return bool(hwnd is not None and hwnd.is_foreground())
+    except Exception:
+        return False
+
+
+def _gb_task_paused(task):
+    try:
+        if getattr(task, 'paused', False):
+            return True
+        executor = getattr(task, 'executor', None) or getattr(task, '_executor', None)
+        return bool(getattr(executor, 'paused', False)) if executor is not None else False
+    except Exception:
+        return False
+
+
+def _gb_self_esc_active(task):
+    return bool(getattr(task, '_gb_self_esc_down', False)
+                or time.monotonic() < getattr(task, '_gb_self_esc_until', 0.0))
+
+
+def _gb_note_self_esc(task, down_time=None):
+    """脚本自己按 ESC 前登记（按住 / 定时两种），避免被当成玩家按的物理 ESC。"""
+    if down_time is None:
+        task._gb_self_esc_down = True
+        return
+    try:
+        wait = float(down_time)
+    except (TypeError, ValueError):
+        wait = 0.02
+    task._gb_self_esc_until = max(getattr(task, '_gb_self_esc_until', 0.0),
+                                  time.monotonic() + wait + _GB_SELF_ESC_GRACE)
+
+
+def _gb_note_self_esc_up(task):
+    task._gb_self_esc_down = False
+    task._gb_self_esc_until = max(getattr(task, '_gb_self_esc_until', 0.0),
+                                  time.monotonic() + _GB_SELF_ESC_GRACE)
+
+
+def _gb_clear_abort_flags(task):
+    task._gb_abort_combat = False
+    task._gb_abort_reason = ''
+    task._gb_esc_check_pending = False
+    task._gb_esc_check_at = 0.0
+
+
+class _GbAbortWatcher:
+    """后台监听物理 ESC 与加载黑屏（整个进程一个 daemon 线程，弱引用当前自动战斗任务）。"""
+
+    def __init__(self):
+        self._task_ref = None
+        self._started = False
+
+    def register(self, task):
+        self._task_ref = weakref.ref(task)
+        if not self._started and sys.platform == 'win32':
+            self._started = True
+            threading.Thread(target=self._watch, name='ok_coco_fast_abort_watch', daemon=True).start()
+
+    def _task(self):
+        return self._task_ref() if self._task_ref is not None else None
+
+    def _watch(self):
+        try:
+            get_key_state = ctypes.windll.user32.GetAsyncKeyState
+            get_key_state.restype = ctypes.c_short
+        except Exception as err:
+            logger.warning(f'快速刹停: 读不了键盘 ({err}), ESC 检测不可用')
+            get_key_state = None
+        was_down = False
+        black_since = 0.0
+        last_black_poll = 0.0
+        while True:
+            try:
+                task = self._task()
+                if task is not None:
+                    down = bool(get_key_state(_GB_ESC_VK) & 0x8000) if get_key_state is not None else False
+                    was_down = self.on_esc_sample(down, was_down, task)
+                    now = time.monotonic()
+                    if now - last_black_poll >= _GB_BLACK_POLL_INTERVAL:
+                        last_black_poll = now
+                        black_since = self.poll_black(task, now, black_since)
+            except Exception as err:
+                logger.error(f'快速刹停: 监视线程出错 ({err})')
+            time.sleep(_GB_ESC_POLL_INTERVAL)
+
+    def on_esc_sample(self, down, was_down, task):
+        """物理 ESC 上升沿：在战斗中且不在暂停态时挂一个待核对标记（下个 tick 核队伍 HUD）。"""
+        if down and not was_down and _gb_foreground(task) and not _gb_task_paused(task):
+            if _gb_self_esc_active(task):
+                logger.debug('快速刹停: 脚本自己按的 ESC, 忽略')
+            elif getattr(task, '_in_combat', False):
+                task._gb_esc_check_pending = True
+                task._gb_esc_check_at = time.time()
+                logger.debug('快速刹停: 检测到物理 ESC')
+        return down
+
+    def poll_black(self, task, now, black_since):
+        """检查缓存的最近一帧是否为持续纯黑（重开加载屏）：返回新的起始时刻。"""
+        if not getattr(task, '_in_combat', False) or _gb_task_paused(task):
+            return 0.0
+        executor = getattr(task, 'executor', None) or getattr(task, '_executor', None)
+        frame = getattr(executor, '_last_frame', None) if executor is not None else None
+        if not _gb_is_black_frame(frame):
+            return 0.0
+        if black_since <= 0:
+            return now
+        if now - black_since >= _GB_BLACK_STOP_SECONDS:
+            task._gb_abort_reason = 'loading screen'
+            task._gb_abort_combat = True
+            logger.info('快速刹停: 检测到重开加载黑屏')
+            return 0.0
+        return black_since
+
+
+_GB_ABORT_WATCHER = _GbAbortWatcher()
+
+
+def _gb_ensure_watcher(task):
+    _GB_ABORT_WATCHER.register(task)
+
+
+def _gb_abort_and_reset(task, reason):
+    """立即收手并清空角色实例（下一局按 F 从启动轴第 1 帧开始）。"""
+    logger.info(f'快速刹停: {reason}, 停止战斗并清空角色实例')
+    _gb_clear_abort_flags(task)
+    try:
+        task.log_info(f'重开/暂停检测({reason}): 立即停止战斗并重置启动轴')
+    except Exception:
+        pass
+    reset = getattr(task, 'reset_auto_combat', None)
+    if callable(reset):
+        reset(f'fast abort: {reason}')
+    else:
+        try:
+            task.reset_to_false(f'fast abort: {reason}')
+        except Exception:
+            task._in_combat = False
+        task.chars = [None, None, None]
+        task.freeze_durations = []
+    from coco_src.task.BaseCombatTask import NotInCombatException
+    raise NotInCombatException(f'fast abort: {reason}')
+
+
+def _gb_fast_abort_check(task):
+    """战斗线程快路径：无标记直接返回；命中后收手（抛脱战）或核对 ESC 后是否只剩暂停菜单。"""
+    if getattr(task, '_gb_abort_combat', False):
+        reason = getattr(task, '_gb_abort_reason', '') or 'loading screen'
+        _gb_abort_and_reset(task, reason)
+        return True
+    if not getattr(task, '_gb_esc_check_pending', False):
+        return False
+    elapsed = time.time() - getattr(task, '_gb_esc_check_at', 0.0)
+    if elapsed < _GB_ESC_SETTLE_SECONDS:
+        return False
+    if elapsed > _GB_ESC_CHECK_WINDOW:
+        task._gb_esc_check_pending = False
+        return False
+    task._gb_esc_check_pending = False
+    try:
+        in_team_ok = bool(task.in_team()[0])
+    except Exception:
+        in_team_ok = True
+    if not in_team_ok:
+        _gb_abort_and_reset(task, 'pause menu')
+        return True
+    return False
+
 
 class AutoCombatTask(_CocoAutoCombatTask):
     """coco 引擎自动战斗（宿主战斗提供者替换 src.task.AutoCombatTask）。"""
@@ -123,18 +336,81 @@ class AutoCombatTask(_CocoAutoCombatTask):
                 continue
         return False
 
+    _gb_abort_combat = False
+    _gb_abort_reason = ''
+    _gb_esc_check_pending = False
+    _gb_esc_check_at = 0.0
+    _gb_self_esc_down = False
+    _gb_self_esc_until = 0.0
+
     def should_start_combat_by_key(self):
         """GB 适配：剧情/对话界面里按下 F（推进对话/交互）不开战，直接作废这次按键。
 
         上游只按 in_realm() 判断副本，剧情副本与挑战副本画面特征一样；这里在真正判 F 之前
         先排除对话界面（按钮模板来自宿主 assets/templates，阈值 0.75 防误判）。
         """
+        _gb_ensure_watcher(self)
         pressed = self.last_f_press()
         if pressed > self._f_consumed and self.is_dialogue_ui_visible():
             self._f_consumed = pressed
             self.log_info('F 开始战斗: 对话/剧情界面, 忽略')
             return False
         return super().should_start_combat_by_key()
+
+    # ---- 重开 / 暂停菜单快速刹停（v3.0.9）----
+
+    def enable(self):
+        _gb_clear_abort_flags(self)
+        _gb_ensure_watcher(self)
+        return super().enable()
+
+    def combat_end(self):
+        _gb_clear_abort_flags(self)
+        return super().combat_end()
+
+    def reset_auto_combat(self, reason):
+        _gb_clear_abort_flags(self)
+        return super().reset_auto_combat(reason)
+
+    def run_auto_combat(self):
+        _gb_ensure_watcher(self)
+        ret = super().run_auto_combat()
+        if ret:
+            # 离场后清空角色实例：下一局按 F 重新 load_chars，从启动轴第 1 帧开始
+            self.chars = [None, None, None]
+            self.freeze_durations = []
+            _gb_clear_abort_flags(self)
+        return ret
+
+    def sleep(self, timeout):
+        res = super().sleep(timeout)
+        if getattr(self, '_gb_abort_combat', False) or getattr(self, '_gb_esc_check_pending', False):
+            _gb_fast_abort_check(self)
+        return res
+
+    def next_frame(self):
+        frame = super().next_frame()
+        if getattr(self, '_gb_abort_combat', False) or getattr(self, '_gb_esc_check_pending', False):
+            _gb_fast_abort_check(self)
+        return frame
+
+    def send_key(self, key, *args, **kwargs):
+        if str(key).strip().lower() == 'esc':
+            down_time = kwargs.get('down_time', args[0] if args else 0.02)
+            _gb_note_self_esc(self, down_time)
+        return super().send_key(key, *args, **kwargs)
+
+    def send_key_down(self, key, *args, **kwargs):
+        if str(key).strip().lower() == 'esc':
+            _gb_note_self_esc(self)
+        return super().send_key_down(key, *args, **kwargs)
+
+    def send_key_up(self, key, *args, **kwargs):
+        try:
+            return super().send_key_up(key, *args, **kwargs)
+        finally:
+            if str(key).strip().lower() == 'esc':
+                _gb_note_self_esc_up(self)
 
 
 # 刷4C 旧的「第几个」序号项：coco-ww 已改为按 Boss 名字选（on_create 里把旧序号换算成
